@@ -12,7 +12,8 @@ Self-hosted dual-region [Iroh](https://www.iroh.computer/) relay cluster on AWS 
   - `80/tcp` — Let's Encrypt HTTP-01 + redirect
   - `443/tcp` — HTTPS/TLS relay
   - `7842/udp` — QUIC Address Discovery (QAD) for NAT hole-punching
-- **Abuse & overage protection (3 layers):**
+- **Access control & abuse/overage protection (4 layers):**
+  - Bearer-token auth (`[access] shared_token = [...]` rendered from gitignored `state/tokens.env` with per-app tokens) — unauthenticated clients are rejected immediately
   - Native `iroh-relay` per-client cap (`2 MiB/s` sustained + `10 MiB` burst) and connection accept storm limit (`20/s`, burst `100`)
   - Host `tc` token-bucket ceiling at `50mbit` peak so real users get fast media transfers without link saturation
   - Monthly UTC TX-byte watchdog (`systemd` timer every 5 min) that stops `iroh-relay` at **900 GB/month** (90% of Lightsail's 1 TB quota) and automatically restarts it on the 1st of the next month — preventing AWS \$0.09/GB overages

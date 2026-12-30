@@ -26,11 +26,33 @@ SSH_OPTS=(
 )
 
 echo "==> Rendering config.toml for ${RELAY_HOSTNAME}"
+TOKENS_FILE="${ROOT_DIR}/state/tokens.env"
+if [[ ! -f "$TOKENS_FILE" ]]; then
+  echo "ERROR: Missing ${TOKENS_FILE}. Refusing to deploy without shared_token auth." >&2
+  exit 1
+fi
+# Build TOML array of all ATLIFY_TOKEN_* values from state/tokens.env
+SHARED_TOKENS="$(
+  set -a
+  # shellcheck disable=SC1090
+  source "$TOKENS_FILE"
+  set +a
+  python3 -c '
+import os, json
+vals = [v for k, v in sorted(os.environ.items()) if k.startswith("ATLIFY_TOKEN_") and v]
+if not vals:
+    raise SystemExit("No ATLIFY_TOKEN_* entries found in state/tokens.env")
+print(", ".join(json.dumps(v) for v in vals))
+'
+)"
+
 TMP_CONFIG="$(mktemp)"
+chmod 600 "$TMP_CONFIG"
 trap 'rm -f "$TMP_CONFIG"' EXIT
 sed \
   -e "s|__RELAY_HOSTNAME__|${RELAY_HOSTNAME}|g" \
   -e "s|__ACME_EMAIL__|${ACME_EMAIL}|g" \
+  -e "s|__SHARED_TOKENS__|${SHARED_TOKENS}|g" \
   "${ROOT_DIR}/config.toml.tmpl" > "$TMP_CONFIG"
 
 echo "==> Copying files to ubuntu@${SSH_HOST}"
@@ -72,10 +94,10 @@ net.ipv4.tcp_keepalive_probes = 5
 SYSCTL
 sudo sysctl --system >/dev/null
 
-# Place config and scripts
+# Place config and scripts (0600 on config.toml since it holds shared_token secrets)
 sudo mkdir -p /etc/iroh-relay /opt/iroh-relay /usr/local/sbin
 sudo cp ~/iroh-relay/docker-compose.yml /opt/iroh-relay/docker-compose.yml
-sudo install -m 0644 ~/iroh-relay/config.toml /etc/iroh-relay/config.toml
+sudo install -m 0600 ~/iroh-relay/config.toml /etc/iroh-relay/config.toml
 rm -f ~/iroh-relay/config.toml
 sudo install -m 0755 ~/iroh-relay/bandwidth-guard.sh /usr/local/sbin/iroh-bandwidth-guard
 

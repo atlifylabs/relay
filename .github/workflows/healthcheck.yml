@@ -33,5 +33,7 @@ jobs:
             smoke-test/target
           key: ${{ runner.os }}-smoke-${{ hashFiles('smoke-test/Cargo.lock') }}
 
-      - name: Run live Iroh relayed QUIC smoke test
-        run: cargo run --manifest-path smoke-test/Cargo.toml
+      - name: Run live Iroh relayed QUIC smoke test (auth + unauth rejection)
+        env:
+          ATLIFY_RELAY_TOKEN: ${{ secrets.ATLIFY_RELAY_TOKEN }}
+        run: cargo run --manifest-path smoke-test/Cargo.toml -- --verify-auth
