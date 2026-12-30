@@ -1,33 +1,30 @@
 #!/usr/bin/env python3
-"""Lightweight read-only metrics sidecar for atlify-iroh Lightsail relay nodes.
+"""Zero-inbound, non-root telemetry pusher for atlify-iroh Lightsail relay nodes.
 
-Exposes aggregate, non-sensitive operational metrics (no EndpointIds, no client IPs,
-no relay tokens) over HTTP on port 9101 with constant-time Bearer token auth.
-Maintains a 60-minute (240 x 15s) in-memory ring buffer so dashboards get instant
-realtime charts with zero external database cost.
+Opens NO listening sockets and requires NO extra firewall ports.
+Every 15 seconds, collects aggregate local operational metrics (no EndpointIds,
+no client IPs, no relay tokens), appends to a 60-minute (240-point) ring buffer,
+and pushes a signed HTTPS POST to https://status.atlify.com/api/ingest.
 """
 
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import csv
 import datetime
-import hmac
 import json
 import os
-import re
-import ssl
 import socket
+import ssl
 import subprocess
-import threading
 import time
+import urllib.error
 import urllib.request
 
-PORT = int(os.environ.get("METRICS_PORT", "9101"))
+INGEST_URL = os.environ.get("ATLIFY_INGEST_URL", "https://status.atlify.com/api/ingest").strip()
 TOKEN = os.environ.get("ATLIFY_METRICS_TOKEN", "").strip()
 REGION = os.environ.get("RELAY_REGION", "unknown")
 HOSTNAME = os.environ.get("RELAY_HOSTNAME", "localhost")
 SOFT_LIMIT_BYTES = int(os.environ.get("MONTHLY_LIMIT_BYTES", "900000000000"))
-AWS_QUOTA_BYTES = 1024 * 1000 * 1000 * 1000  # 1,024 GB (Lightsail 1 TB)
+AWS_QUOTA_BYTES = 1024 * 1000 * 1000 * 1000
 PROM_URL = "http://127.0.0.1:9090/metrics"
 STATE_FILE = "/var/lib/iroh-bandwidth-guard/tx_state"
 HISTORY_FILE = "/var/lib/iroh-bandwidth-guard/history.csv"
@@ -35,9 +32,9 @@ HISTORY_FILE = "/var/lib/iroh-bandwidth-guard/history.csv"
 SAMPLE_INTERVAL_SEC = 15
 RING_SIZE = 240  # 60 minutes @ 15s
 
-LOCK = threading.Lock()
 SERIES = deque(maxlen=RING_SIZE)
-LATEST_TLS = {"expires_at": None, "days_left": None, "checked_at": 0}
+LATEST_TLS = {"expires_at": None, "days_left": None, "checked_at": 0.0}
+LAST_PUSH_MS = None
 
 
 def detect_iface() -> str:
@@ -122,7 +119,7 @@ def read_prom_metrics() -> dict[str, float]:
 
 
 def read_relay_proc_info() -> tuple[bool, float, int]:
-    """Return (running, rss_mb, max_fds) for the iroh-relay process."""
+    """Return (running, rss_mb, max_fds) readable as non-root user."""
     try:
         for pid in os.listdir("/proc"):
             if not pid.isdigit():
@@ -137,12 +134,15 @@ def read_relay_proc_info() -> tuple[bool, float, int]:
                         if line.startswith("VmRSS:"):
                             rss_mb = round(int(line.split()[1]) / 1024.0, 2)
                             break
-                max_fds = 0
-                with open(f"/proc/{pid}/limits") as f:
-                    for line in f:
-                        if line.startswith("Max open files"):
-                            max_fds = int(line.split()[3])
-                            break
+                max_fds = 65536
+                try:
+                    with open(f"/proc/{pid}/limits") as f:
+                        for line in f:
+                            if line.startswith("Max open files"):
+                                max_fds = int(line.split()[3])
+                                break
+                except PermissionError:
+                    pass
                 return True, rss_mb, max_fds
             except Exception:
                 continue
@@ -194,11 +194,13 @@ def refresh_tls_info() -> dict:
         with socket.create_connection(("127.0.0.1", 443), timeout=3) as sock:
             with ctx.wrap_socket(sock, server_hostname=HOSTNAME) as ssock:
                 cert = ssock.getpeercert()
-                not_after = cert["notAfter"]
-                dt = datetime.datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(
-                    tzinfo=datetime.timezone.utc
+                dt = datetime.datetime.strptime(
+                    cert["notAfter"], "%b %d %H:%M:%S %Y %Z"
+                ).replace(tzinfo=datetime.timezone.utc)
+                days_left = max(
+                    int((dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds() // 86400),
+                    0,
                 )
-                days_left = max(int((dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds() // 86400), 0)
                 LATEST_TLS["expires_at"] = dt.isoformat()
                 LATEST_TLS["days_left"] = days_left
                 LATEST_TLS["checked_at"] = now
@@ -207,81 +209,7 @@ def refresh_tls_info() -> dict:
     return LATEST_TLS
 
 
-def sampler_loop():
-    prev_idle, prev_total = read_cpu_times()
-    prev_rx, prev_tx = read_net_bytes()
-    prev_prom = read_prom_metrics()
-    prev_relayed = prev_prom.get("relayserver_bytes_sent_total", 0.0) + prev_prom.get(
-        "relayserver_bytes_recv_total", 0.0
-    )
-    prev_t = time.monotonic()
-
-    # Seed an initial point immediately so the first request always has a datapoint
-    running, _, _ = read_relay_proc_info()
-    accepts = int(prev_prom.get("relayserver_accepts_total", 0))
-    disconnects = int(prev_prom.get("relayserver_disconnects_total", 0))
-    mem_used, mem_total = read_mem_info()
-    with LOCK:
-        SERIES.append(
-            {
-                "ts": int(time.time() * 1000),
-                "active_clients": max(accepts - disconnects, 0) if running else 0,
-                "tx_bps": 0.0,
-                "rx_bps": 0.0,
-                "relayed_bps": 0.0,
-                "cpu_pct": 0.0,
-                "mem_pct": round((mem_used / mem_total) * 100.0, 1) if mem_total else 0.0,
-            }
-        )
-
-    while True:
-        time.sleep(SAMPLE_INTERVAL_SEC)
-        try:
-            now_t = time.monotonic()
-            dt = max(now_t - prev_t, 1.0)
-
-            idle, total = read_cpu_times()
-            d_idle = max(idle - prev_idle, 0)
-            d_total = max(total - prev_total, 1)
-            cpu_pct = round((1.0 - d_idle / d_total) * 100.0, 1)
-            prev_idle, prev_total = idle, total
-
-            rx, tx = read_net_bytes()
-            rx_bps = round(max(rx - prev_rx, 0) / dt, 1)
-            tx_bps = round(max(tx - prev_tx, 0) / dt, 1)
-            prev_rx, prev_tx = rx, tx
-
-            prom = read_prom_metrics()
-            relayed = prom.get("relayserver_bytes_sent_total", 0.0) + prom.get(
-                "relayserver_bytes_recv_total", 0.0
-            )
-            relayed_bps = round(max(relayed - prev_relayed, 0.0) / dt, 1)
-            prev_relayed = relayed
-            prev_t = now_t
-
-            running, _, _ = read_relay_proc_info()
-            accepts = int(prom.get("relayserver_accepts_total", 0))
-            disconnects = int(prom.get("relayserver_disconnects_total", 0))
-            mem_used, mem_total = read_mem_info()
-
-            sample = {
-                "ts": int(time.time() * 1000),
-                "active_clients": max(accepts - disconnects, 0) if running else 0,
-                "tx_bps": tx_bps,
-                "rx_bps": rx_bps,
-                "relayed_bps": relayed_bps,
-                "cpu_pct": cpu_pct,
-                "mem_pct": round((mem_used / mem_total) * 100.0, 1) if mem_total else 0.0,
-            }
-            with LOCK:
-                SERIES.append(sample)
-        except Exception:
-            pass
-
-
-def build_snapshot() -> dict:
-    prom = read_prom_metrics()
-    running, relay_rss_mb, max_fds = read_relay_proc_info()
+def build_snapshot(prom: dict[str, float], running: bool, relay_rss_mb: float, max_fds: int) -> dict:
     month_utc, tx_bytes = read_tx_state()
     mem_used_mb, mem_total_mb = read_mem_info()
     tls = refresh_tls_info()
@@ -304,16 +232,14 @@ def build_snapshot() -> dict:
 
     accepts = int(prom.get("relayserver_accepts_total", 0))
     disconnects = int(prom.get("relayserver_disconnects_total", 0))
-
-    with LOCK:
-        series = list(SERIES)
-        latest_cpu = series[-1]["cpu_pct"] if series else 0.0
+    latest_cpu = SERIES[-1]["cpu_pct"] if SERIES else 0.0
 
     return {
         "region": REGION,
         "hostname": HOSTNAME,
         "url": f"https://{HOSTNAME}",
         "status": status,
+        "probe_ms": LAST_PUSH_MS,
         "sampled_at": now_utc.isoformat(),
         "uptime_secs": read_uptime_secs(),
         "relay": {
@@ -358,64 +284,112 @@ def build_snapshot() -> dict:
             "expires_at": tls["expires_at"],
             "days_left": tls["days_left"],
         },
-        "series": series,
+        "series": list(SERIES),
         "daily_history": read_daily_history(),
     }
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        return  # quiet by default
-
-    def _authorized(self) -> bool:
-        if not TOKEN:
-            return False
-        auth = self.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
-            return False
-        provided = auth[7:].strip()
-        return hmac.compare_digest(provided, TOKEN)
-
-    def do_GET(self):
-        if self.path == "/health":
-            body = b'{"ok":true}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
-        if self.path != "/snapshot":
-            self.send_error(404)
-            return
-
-        if not self._authorized():
-            body = b'{"error":"unauthorized"}'
-            self.send_response(401)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
-        payload = json.dumps(build_snapshot()).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+def push_snapshot(snapshot: dict) -> None:
+    global LAST_PUSH_MS
+    body = json.dumps(snapshot).encode("utf-8")
+    req = urllib.request.Request(
+        INGEST_URL,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {TOKEN}",
+            "Content-Type": "application/json",
+            "User-Agent": "atlify-metrics-pusher/1.0",
+        },
+    )
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resp.read()
+        LAST_PUSH_MS = int((time.monotonic() - t0) * 1000)
+    except Exception as exc:
+        print(f"push failed: {exc}", flush=True)
 
 
-def main():
+def main() -> None:
     if not TOKEN:
         raise SystemExit("ATLIFY_METRICS_TOKEN must be set")
-    t = threading.Thread(target=sampler_loop, daemon=True)
-    t.start()
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(f"atlify-metrics-agent listening on 0.0.0.0:{PORT} for {REGION} ({HOSTNAME})", flush=True)
-    server.serve_forever()
+
+    print(
+        f"atlify-metrics-pusher started for {REGION} ({HOSTNAME}) -> {INGEST_URL} (zero open ports)",
+        flush=True,
+    )
+
+    prev_idle, prev_total = read_cpu_times()
+    prev_rx, prev_tx = read_net_bytes()
+    prev_prom = read_prom_metrics()
+    prev_relayed = prev_prom.get("relayserver_bytes_sent_total", 0.0) + prev_prom.get(
+        "relayserver_bytes_recv_total", 0.0
+    )
+    prev_t = time.monotonic()
+
+    # Initial point + immediate push on startup
+    running, rss_mb, max_fds = read_relay_proc_info()
+    accepts = int(prev_prom.get("relayserver_accepts_total", 0))
+    disconnects = int(prev_prom.get("relayserver_disconnects_total", 0))
+    mem_used, mem_total = read_mem_info()
+    SERIES.append(
+        {
+            "ts": int(time.time() * 1000),
+            "active_clients": max(accepts - disconnects, 0) if running else 0,
+            "tx_bps": 0.0,
+            "rx_bps": 0.0,
+            "relayed_bps": 0.0,
+            "cpu_pct": 0.0,
+            "mem_pct": round((mem_used / mem_total) * 100.0, 1) if mem_total else 0.0,
+        }
+    )
+    push_snapshot(build_snapshot(prev_prom, running, rss_mb, max_fds))
+
+    while True:
+        time.sleep(SAMPLE_INTERVAL_SEC)
+        try:
+            now_t = time.monotonic()
+            dt = max(now_t - prev_t, 1.0)
+
+            idle, total = read_cpu_times()
+            d_idle = max(idle - prev_idle, 0)
+            d_total = max(total - prev_total, 1)
+            cpu_pct = round((1.0 - d_idle / d_total) * 100.0, 1)
+            prev_idle, prev_total = idle, total
+
+            rx, tx = read_net_bytes()
+            rx_bps = round(max(rx - prev_rx, 0) / dt, 1)
+            tx_bps = round(max(tx - prev_tx, 0) / dt, 1)
+            prev_rx, prev_tx = rx, tx
+
+            prom = read_prom_metrics()
+            relayed = prom.get("relayserver_bytes_sent_total", 0.0) + prom.get(
+                "relayserver_bytes_recv_total", 0.0
+            )
+            relayed_bps = round(max(relayed - prev_relayed, 0.0) / dt, 1)
+            prev_relayed = relayed
+            prev_t = now_t
+
+            running, rss_mb, max_fds = read_relay_proc_info()
+            accepts = int(prom.get("relayserver_accepts_total", 0))
+            disconnects = int(prom.get("relayserver_disconnects_total", 0))
+            mem_used, mem_total = read_mem_info()
+
+            SERIES.append(
+                {
+                    "ts": int(time.time() * 1000),
+                    "active_clients": max(accepts - disconnects, 0) if running else 0,
+                    "tx_bps": tx_bps,
+                    "rx_bps": rx_bps,
+                    "relayed_bps": relayed_bps,
+                    "cpu_pct": cpu_pct,
+                    "mem_pct": round((mem_used / mem_total) * 100.0, 1) if mem_total else 0.0,
+                }
+            )
+            push_snapshot(build_snapshot(prom, running, rss_mb, max_fds))
+        except Exception as exc:
+            print(f"sample loop error: {exc}", flush=True)
 
 
 if __name__ == "__main__":

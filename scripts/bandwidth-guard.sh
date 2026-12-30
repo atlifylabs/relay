@@ -61,6 +61,7 @@ MONTH=${current_month}
 TOTAL_BYTES=${new_total}
 LAST_TX_BYTES=${tx_now}
 EOF
+  chmod 0644 "$state_file"
 
   # Record daily usage snapshot (upsert today's UTC row in history.csv)
   local today history_file metrics relay_sent relay_recv unique_clients
@@ -80,6 +81,7 @@ EOF
   grep -v "^${today}," "$history_file" > "${history_file}.tmp" || true
   echo "${today},${new_total},${relay_sent},${relay_recv},${unique_clients}" >> "${history_file}.tmp"
   mv "${history_file}.tmp" "$history_file"
+  chmod 0644 "$history_file"
 
   local gb_used
   gb_used="$(awk "BEGIN { printf \"%.2f\", ${new_total} / 1000000000 }")"

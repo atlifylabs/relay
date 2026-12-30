@@ -1,54 +1,50 @@
+import { scanNodeSnapshots } from "@/lib/dynamo";
 import type { FleetSnapshot, NodeSnapshot } from "@/lib/types";
 
-interface NodeConfig {
-  region: string;
-  label: string;
-  location: string;
-  hostname: string;
-  metricsUrl: string;
-}
+const STALE_AFTER_MS = 90_000;
 
-const DEFAULT_NODES: NodeConfig[] = [
-  {
-    region: "us-west-2",
+const REGION_META: Record<
+  string,
+  { label: string; location: string; hostname: string; order: number }
+> = {
+  "us-west-2": {
     label: "US West",
     location: "Oregon, USA",
     hostname: "relay-us-west.atlify.com",
-    metricsUrl: "http://relay-us-west.atlify.com:9101/snapshot",
+    order: 1,
   },
-  {
-    region: "eu-central-1",
+  "us-east-1": {
+    label: "US East",
+    location: "Virginia, USA",
+    hostname: "relay-us-east.atlify.com",
+    order: 2,
+  },
+  "eu-central-1": {
     label: "EU Central",
     location: "Frankfurt, Germany",
     hostname: "relay-eu-central.atlify.com",
-    metricsUrl: "http://relay-eu-central.atlify.com:9101/snapshot",
+    order: 3,
   },
-];
+};
 
-function getNodeConfigs(): NodeConfig[] {
-  const raw = process.env.ATLIFY_METRICS_NODES?.trim();
-  if (!raw) return DEFAULT_NODES;
-  try {
-    const parsed = JSON.parse(raw) as NodeConfig[];
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-  } catch {
-    // Fall back to default nodes if env JSON is malformed
-  }
-  return DEFAULT_NODES;
-}
-
-function unreachableNode(cfg: NodeConfig, errMsg: string): NodeSnapshot {
+function emptyPlaceholder(region: string): NodeSnapshot {
+  const meta = REGION_META[region] ?? {
+    label: region,
+    location: region,
+    hostname: `relay-${region}.atlify.com`,
+    order: 99,
+  };
   return {
-    region: cfg.region,
-    label: cfg.label,
-    location: cfg.location,
-    hostname: cfg.hostname,
-    url: `https://${cfg.hostname}`,
+    region,
+    label: meta.label,
+    location: meta.location,
+    hostname: meta.hostname,
+    url: `https://${meta.hostname}`,
     status: "unreachable",
     probe_ms: null,
     sampled_at: new Date().toISOString(),
     uptime_secs: 0,
-    error: errMsg,
+    error: "No telemetry received yet",
     relay: {
       version: "1.7.0",
       running: false,
@@ -96,38 +92,44 @@ function unreachableNode(cfg: NodeConfig, errMsg: string): NodeSnapshot {
   };
 }
 
-async function fetchNode(cfg: NodeConfig, token: string): Promise<NodeSnapshot> {
-  const started = Date.now();
-  try {
-    const res = await fetch(cfg.metricsUrl, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-      cache: "no-store",
-      signal: AbortSignal.timeout(4500),
-    });
-    const probeMs = Date.now() - started;
-    if (!res.ok) {
-      return unreachableNode(cfg, `HTTP ${res.status}`);
-    }
-    const data = await res.json();
-    return {
-      ...data,
-      label: cfg.label,
-      location: cfg.location,
-      probe_ms: probeMs,
-    } as NodeSnapshot;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "timeout";
-    return unreachableNode(cfg, msg);
-  }
-}
-
 export async function collectFleetSnapshot(): Promise<FleetSnapshot> {
-  const token = process.env.ATLIFY_METRICS_TOKEN?.trim() ?? "";
-  const configs = getNodeConfigs();
-  const nodes = await Promise.all(configs.map((cfg) => fetchNode(cfg, token)));
+  const now = Date.now();
+  const byRegion = new Map<string, NodeSnapshot>();
+
+  // Always show our primary regions even if a node hasn't reported yet
+  for (const r of ["us-west-2", "eu-central-1"]) {
+    byRegion.set(r, emptyPlaceholder(r));
+  }
+
+  try {
+    const records = await scanNodeSnapshots();
+    for (const rec of records) {
+      const meta = REGION_META[rec.region] ?? {
+        label: rec.region,
+        location: rec.region,
+        hostname: rec.snapshot.hostname || `relay-${rec.region}.atlify.com`,
+        order: 99,
+      };
+      const ageMs = now - rec.receivedAt;
+      const stale = ageMs > STALE_AFTER_MS;
+      byRegion.set(rec.region, {
+        ...rec.snapshot,
+        label: meta.label,
+        location: meta.location,
+        status: stale ? "unreachable" : rec.snapshot.status,
+        probe_ms: rec.snapshot.probe_ms ?? null,
+        error: stale ? `Last heartbeat ${Math.round(ageMs / 1000)}s ago` : undefined,
+      });
+    }
+  } catch {
+    // Return placeholders if DynamoDB is temporarily unreachable
+  }
+
+  const nodes = Array.from(byRegion.values()).sort(
+    (a, b) =>
+      (REGION_META[a.region]?.order ?? 99) - (REGION_META[b.region]?.order ?? 99) ||
+      a.region.localeCompare(b.region),
+  );
 
   const nodesOnline = nodes.filter((n) => n.status === "operational").length;
   const overallStatus: FleetSnapshot["overall_status"] =

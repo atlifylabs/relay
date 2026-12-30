@@ -97,8 +97,8 @@ provision_region() {
     aws lightsail attach-static-ip --region "$region" --static-ip-name "$ip_name" --instance-name "$name" >/dev/null
   fi
 
-  # 4. Firewall ports: 22/tcp, 80/tcp, 443/tcp, 7842/udp, 9101/tcp (metrics agent)
-  echo "--> Configuring Lightsail firewall ports (22/tcp, 80/tcp, 443/tcp, 7842/udp, 9101/tcp)"
+  # 4. Firewall ports: 22/tcp, 80/tcp, 443/tcp, 7842/udp (no inbound metrics port)
+  echo "--> Configuring Lightsail firewall ports (22/tcp, 80/tcp, 443/tcp, 7842/udp)"
   aws lightsail put-instance-public-ports \
     --region "$region" \
     --instance-name "$name" \
@@ -106,8 +106,7 @@ provision_region() {
       fromPort=22,toPort=22,protocol=tcp,cidrs=0.0.0.0/0,ipv6Cidrs=::/0 \
       fromPort=80,toPort=80,protocol=tcp,cidrs=0.0.0.0/0,ipv6Cidrs=::/0 \
       fromPort=443,toPort=443,protocol=tcp,cidrs=0.0.0.0/0,ipv6Cidrs=::/0 \
-      fromPort=7842,toPort=7842,protocol=udp,cidrs=0.0.0.0/0,ipv6Cidrs=::/0 \
-      fromPort=9101,toPort=9101,protocol=tcp,cidrs=0.0.0.0/0,ipv6Cidrs=::/0 >/dev/null
+      fromPort=7842,toPort=7842,protocol=udp,cidrs=0.0.0.0/0,ipv6Cidrs=::/0 >/dev/null
 
   local static_ip ipv6_addrs
   static_ip="$(aws lightsail get-static-ip --region "$region" --static-ip-name "$ip_name" --query 'staticIp.ipAddress' --output text)"

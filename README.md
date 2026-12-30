@@ -17,8 +17,10 @@ Self-hosted dual-region [Iroh](https://www.iroh.computer/) relay cluster on AWS 
   - Native `iroh-relay` per-client cap (`2 MiB/s` sustained + `10 MiB` burst) and connection accept storm limit (`20/s`, burst `100`)
   - Host `tc` token-bucket ceiling at `50mbit` peak so real users get fast media transfers without link saturation
   - Monthly UTC TX-byte watchdog (`systemd` timer every 5 min) that stops `iroh-relay` at **900 GB/month** (90% of Lightsail's 1 TB quota) and automatically restarts it on the 1st of the next month — preventing AWS \$0.09/GB overages
-- **Monitoring:**
-  - `./scripts/status.sh` — live fleet overview (TLS expiry, container RAM/CPU, FDs, Prometheus metrics, monthly quota)
+- **Monitoring & Status Dashboard (`https://status.atlify.com`):**
+  - `dashboard/` — Next.js + shadcn/ui + Recharts live telemetry dashboard hosted on Vercel (`status.atlify.com`), backed by AWS DynamoDB Always-Free tier (`atlify-relay-metrics`, `5 RCU / 5 WCU`, \$0/mo)
+  - `scripts/metrics-agent.py` — non-root, systemd-sandboxed outbound HTTPS pusher on each relay node (`zero extra inbound ports`); pushes 15s aggregate metrics over TLS (`Authorization: Bearer`) to `/api/ingest`
+  - `./scripts/status.sh` — CLI live fleet overview (TLS expiry, container RAM/CPU, FDs, Prometheus metrics, monthly quota)
   - `.github/workflows/healthcheck.yml` — automated GitHub Actions check every 6 hours verifying TLS cert expiry (>14 days) and end-to-end relayed QUIC echo across both regions
 
 ## Usage
