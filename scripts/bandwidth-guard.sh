@@ -62,6 +62,25 @@ TOTAL_BYTES=${new_total}
 LAST_TX_BYTES=${tx_now}
 EOF
 
+  # Record daily usage snapshot (upsert today's UTC row in history.csv)
+  local today history_file metrics relay_sent relay_recv unique_clients
+  today="$(date -u +%Y-%m-%d)"
+  history_file="${STATE_DIR}/history.csv"
+  metrics="$(curl -fsS --max-time 2 http://127.0.0.1:9090/metrics 2>/dev/null || true)"
+  relay_sent="$(awk '/^relayserver_bytes_sent_total / {print $2; exit}' <<<"$metrics")"
+  relay_recv="$(awk '/^relayserver_bytes_recv_total / {print $2; exit}' <<<"$metrics")"
+  unique_clients="$(awk '/^relayserver_unique_client_keys_total / {print $2; exit}' <<<"$metrics")"
+  relay_sent="${relay_sent:-0}"
+  relay_recv="${relay_recv:-0}"
+  unique_clients="${unique_clients:-0}"
+
+  if [[ ! -f "$history_file" ]]; then
+    echo "date_utc,month_tx_bytes,relay_sent_bytes,relay_recv_bytes,unique_clients" > "$history_file"
+  fi
+  grep -v "^${today}," "$history_file" > "${history_file}.tmp" || true
+  echo "${today},${new_total},${relay_sent},${relay_recv},${unique_clients}" >> "${history_file}.tmp"
+  mv "${history_file}.tmp" "$history_file"
+
   local gb_used
   gb_used="$(awk "BEGIN { printf \"%.2f\", ${new_total} / 1000000000 }")"
   echo "bandwidth-guard: month=${current_month} iface=${IFACE} tx=${gb_used}GB limit=$((MONTHLY_LIMIT_BYTES / 1000000000))GB"
