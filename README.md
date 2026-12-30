@@ -6,14 +6,19 @@ Self-hosted dual-region [Iroh](https://www.iroh.computer/) relay cluster on AWS 
 
 - **Regions:** `us-west-2` (US West / PNW) and `eu-central-1` (EU / Central Europe)
 - **Instances:** 2 × AWS Lightsail \$5/mo Linux (`512 MB RAM`, `2 vCPU`, `20 GB SSD`, `1 TB/mo` transfer, static IPv4) = **\$10/mo total**
-- **Relay server:** `n0computer/iroh-relay:latest` in `network_mode: host` (preserves real client IPv4/IPv6 for QUIC Address Discovery)
+- **Relay server:** `n0computer/iroh-relay` pinned to `v1.7.0` digest in `network_mode: host` (preserves real client IPv4/IPv6 for QUIC Address Discovery), `mem_limit: 256m`, `ulimits.nofile: 65536`
+- **Kernel tuning:** `net.core.rmem_max` / `wmem_max = 7500000`, `tcp_congestion_control = bbr`, tuned TCP keepalives
 - **Ports:**
   - `80/tcp` — Let's Encrypt HTTP-01 + redirect
   - `443/tcp` — HTTPS/TLS relay
   - `7842/udp` — QUIC Address Discovery (QAD) for NAT hole-punching
-- **Overage protection (`scripts/bandwidth-guard.sh`):**
-  - `tc` token-bucket ceiling at `50mbit` peak so real users get fast media transfers without link saturation
-  - Monthly UTC TX-byte watchdog (`systemd` timer every 5 min) that stops `iroh-relay` at **900 GB/month** (90% of Lightsail's 1 TB quota) and automatically restarts it on the 1st of the next month — preventing AWS \$0.09/GB overages.
+- **Abuse & overage protection (3 layers):**
+  - Native `iroh-relay` per-client cap (`2 MiB/s` sustained + `10 MiB` burst) and connection accept storm limit (`20/s`, burst `100`)
+  - Host `tc` token-bucket ceiling at `50mbit` peak so real users get fast media transfers without link saturation
+  - Monthly UTC TX-byte watchdog (`systemd` timer every 5 min) that stops `iroh-relay` at **900 GB/month** (90% of Lightsail's 1 TB quota) and automatically restarts it on the 1st of the next month — preventing AWS \$0.09/GB overages
+- **Monitoring:**
+  - `./scripts/status.sh` — live fleet overview (TLS expiry, container RAM/CPU, FDs, Prometheus metrics, monthly quota)
+  - `.github/workflows/healthcheck.yml` — automated GitHub Actions check every 6 hours verifying TLS cert expiry (>14 days) and end-to-end relayed QUIC echo across both regions
 
 ## Usage
 

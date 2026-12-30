@@ -60,6 +60,18 @@ if ! command -v tc >/dev/null 2>&1; then
   sudo apt-get update -qq && sudo apt-get install -y -qq iproute2
 fi
 
+# Kernel network tuning for QUIC Address Discovery (UDP buffers) + BBR for lossy cellular links
+sudo tee /etc/sysctl.d/99-iroh-relay.conf >/dev/null <<'SYSCTL'
+net.core.rmem_max = 7500000
+net.core.wmem_max = 7500000
+net.core.somaxconn = 4096
+net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_keepalive_time = 60
+net.ipv4.tcp_keepalive_intvl = 15
+net.ipv4.tcp_keepalive_probes = 5
+SYSCTL
+sudo sysctl --system >/dev/null
+
 # Place config and scripts
 sudo mkdir -p /etc/iroh-relay /opt/iroh-relay /usr/local/sbin
 sudo cp ~/iroh-relay/docker-compose.yml /opt/iroh-relay/docker-compose.yml

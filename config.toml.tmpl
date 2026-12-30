@@ -1,4 +1,4 @@
-# iroh-relay configuration template
+# iroh-relay configuration template (v1.7.0)
 # Rendered during deployment with RELAY_HOSTNAME and ACME_EMAIL.
 
 http_bind_addr = "[::]:80"
@@ -7,9 +7,20 @@ enable_quic_addr_discovery = true
 enable_metrics = true
 metrics_bind_addr = "127.0.0.1:9090"
 
-# Public relay for Mudita Kompakt community apps.
-# Protected against surprise AWS overages by scripts/bandwidth-guard.sh.
+# Public relay for Atlify & Mudita Kompakt community apps.
+# Protected at two layers:
+#   1) Native per-client & accept-rate limits below (stops single-client abuse)
+#   2) Host tc 50mbit peak + 900 GB/mo hard cutoff (scripts/bandwidth-guard.sh)
 access = "everyone"
+
+[limits]
+accept_conn_limit = 20.0
+accept_conn_burst = 100
+
+[limits.client.rx]
+# 2 MiB/s sustained + 10 MiB burst per client: fast MMS/photo bursts, blocks heavy abuse
+bytes_per_second = 2097152
+max_burst_bytes = 10485760
 
 [tls]
 https_bind_addr = "[::]:443"
