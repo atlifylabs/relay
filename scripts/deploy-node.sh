@@ -130,6 +130,24 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now iroh-bandwidth-guard.timer
 sudo /usr/local/sbin/iroh-bandwidth-guard check
 
+# Disable unused default Ubuntu cloud daemons (~110 MB RAM saved on 512 MB Lightsail)
+for u in \
+  multipathd.socket multipathd.service \
+  fwupd-refresh.timer fwupd.service \
+  ModemManager.service udisks2.service \
+  snap.amazon-ssm-agent.amazon-ssm-agent.service \
+  snapd.snap-repair.timer snapd.socket snapd.service snapd.seeded.service; do
+  sudo systemctl disable --now "$u" 2>/dev/null || true
+done
+sudo systemctl stop polkit.service 2>/dev/null || true
+sudo mkdir -p /etc/systemd/journald.conf.d
+sudo tee /etc/systemd/journald.conf.d/99-low-mem.conf >/dev/null <<'JCONF'
+[Journal]
+SystemMaxUse=64M
+RuntimeMaxUse=16M
+JCONF
+sudo systemctl restart systemd-journald
+
 # Enable swap (512 MB Lightsail safety cushion for Docker pulls)
 if ! swapon --show | grep -q '/swapfile'; then
   sudo fallocate -l 1G /swapfile

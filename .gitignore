@@ -5,6 +5,7 @@
 state/
 config.rendered.*.toml
 smoke-test/target/
+metrics-agent/target/
 dashboard/node_modules/
 dashboard/.next/
 dashboard/.vercel/
