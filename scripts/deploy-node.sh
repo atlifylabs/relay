@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Deploy or update iroh-relay + bandwidth-guard on a Lightsail Ubuntu host over SSH.
+#
+# Usage:
+#   ./scripts/deploy-node.sh <SSH_HOST> <SSH_KEY_PATH> <RELAY_HOSTNAME> <ACME_EMAIL>
+
+set -euo pipefail
+
+if [[ $# -ne 4 ]]; then
+  echo "Usage: $0 <SSH_HOST> <SSH_KEY_PATH> <RELAY_HOSTNAME> <ACME_EMAIL>" >&2
+  exit 2
+fi
+
+SSH_HOST="$1"
+SSH_KEY="$2"
+RELAY_HOSTNAME="$3"
+ACME_EMAIL="$4"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+SSH_OPTS=(
+  -i "$SSH_KEY"
+  -o StrictHostKeyChecking=accept-new
+  -o ConnectTimeout=15
+)
+
+echo "==> Rendering config.toml for ${RELAY_HOSTNAME}"
+TMP_CONFIG="$(mktemp)"
+trap 'rm -f "$TMP_CONFIG"' EXIT
+sed \
+  -e "s|__RELAY_HOSTNAME__|${RELAY_HOSTNAME}|g" \
+  -e "s|__ACME_EMAIL__|${ACME_EMAIL}|g" \
+  "${ROOT_DIR}/config.toml.tmpl" > "$TMP_CONFIG"
+
+echo "==> Copying files to ubuntu@${SSH_HOST}"
+ssh "${SSH_OPTS[@]}" "ubuntu@${SSH_HOST}" "mkdir -p ~/iroh-relay"
+scp "${SSH_OPTS[@]}" \
+  "${ROOT_DIR}/docker-compose.yml" \
+  "${ROOT_DIR}/scripts/bandwidth-guard.sh" \
+  "ubuntu@${SSH_HOST}:~/iroh-relay/"
+scp "${SSH_OPTS[@]}" \
+  "$TMP_CONFIG" \
+  "ubuntu@${SSH_HOST}:~/iroh-relay/config.toml"
+
+echo "==> Installing Docker (if missing), configuring firewall & bandwidth guard, and starting iroh-relay"
+ssh "${SSH_OPTS[@]}" "ubuntu@${SSH_HOST}" bash -s <<'REMOTE'
+set -euo pipefail
+
+if ! command -v docker >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq ca-certificates curl iproute2
+  curl -fsSL https://get.docker.com | sudo sh
+  sudo usermod -aG docker ubuntu
+fi
+
+# Ensure iproute2 (tc) is present
+if ! command -v tc >/dev/null 2>&1; then
+  sudo apt-get update -qq && sudo apt-get install -y -qq iproute2
+fi
+
+# Place config and scripts
+sudo mkdir -p /etc/iroh-relay /opt/iroh-relay /usr/local/sbin
+sudo cp ~/iroh-relay/docker-compose.yml /opt/iroh-relay/docker-compose.yml
+sudo install -m 0644 ~/iroh-relay/config.toml /etc/iroh-relay/config.toml
+rm -f ~/iroh-relay/config.toml
+sudo install -m 0755 ~/iroh-relay/bandwidth-guard.sh /usr/local/sbin/iroh-bandwidth-guard
+
+# Install systemd timer for the monthly egress guard (runs every 5 minutes + on boot)
+sudo tee /etc/systemd/system/iroh-bandwidth-guard.service >/dev/null <<'UNIT'
+[Unit]
+Description=Iroh Relay Outbound Bandwidth & Monthly Quota Guard
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/iroh-bandwidth-guard check
+UNIT
+
+sudo tee /etc/systemd/system/iroh-bandwidth-guard.timer >/dev/null <<'TIMER'
+[Unit]
+Description=Run Iroh Relay Bandwidth Guard every 5 minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+TIMER
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now iroh-bandwidth-guard.timer
+sudo /usr/local/sbin/iroh-bandwidth-guard check
+
+# Enable swap (512 MB Lightsail safety cushion for Docker pulls)
+if ! swapon --show | grep -q '/swapfile'; then
+  sudo fallocate -l 1G /swapfile
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile >/dev/null
+  sudo swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
+# Start / recreate iroh-relay so updated config.toml always takes effect
+cd /opt/iroh-relay
+sudo docker compose pull
+sudo docker compose up -d --force-recreate
+sudo docker ps --filter name=iroh-relay
+REMOTE
+
+echo "==> Deployment complete for ${RELAY_HOSTNAME} (${SSH_HOST})"

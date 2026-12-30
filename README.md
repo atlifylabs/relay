@@ -1,0 +1,58 @@
+# atlify-iroh
+
+Self-hosted dual-region [Iroh](https://www.iroh.computer/) relay cluster on AWS Lightsail (`us-west-2` Oregon + `eu-central-1` Frankfurt) for Mudita Kompakt community apps.
+
+## Architecture
+
+- **Regions:** `us-west-2` (US West / PNW) and `eu-central-1` (EU / Central Europe)
+- **Instances:** 2 × AWS Lightsail \$5/mo Linux (`512 MB RAM`, `2 vCPU`, `20 GB SSD`, `1 TB/mo` transfer, static IPv4) = **\$10/mo total**
+- **Relay server:** `n0computer/iroh-relay:latest` in `network_mode: host` (preserves real client IPv4/IPv6 for QUIC Address Discovery)
+- **Ports:**
+  - `80/tcp` — Let's Encrypt HTTP-01 + redirect
+  - `443/tcp` — HTTPS/TLS relay
+  - `7842/udp` — QUIC Address Discovery (QAD) for NAT hole-punching
+- **Overage protection (`scripts/bandwidth-guard.sh`):**
+  - `tc` token-bucket ceiling at `50mbit` peak so real users get fast media transfers without link saturation
+  - Monthly UTC TX-byte watchdog (`systemd` timer every 5 min) that stops `iroh-relay` at **900 GB/month** (90% of Lightsail's 1 TB quota) and automatically restarts it on the 1st of the next month — preventing AWS \$0.09/GB overages.
+
+## Usage
+
+1. Provision Lightsail instances, static IPs, and firewall rules (defaults to `us-west-2` + `eu-central-1`, or pass specific regions such as `us-east-1`):
+   ```bash
+   ./scripts/provision-lightsail.sh
+   # Add another region later:
+   ./scripts/provision-lightsail.sh us-east-1
+   ```
+2. Point DNS `A` / `AAAA` records (`DNS-only` / no Cloudflare orange-cloud proxy):
+   - `relay-us-west.atlify.com` → `us-west-2` static IP
+   - `relay-eu-central.atlify.com` → `eu-central-1` static IP
+   - *(Optional dynamic discovery)* `TXT` on `relays.atlify.com`: `v=1;relays=https://relay-us-west.atlify.com,https://relay-eu-central.atlify.com`
+3. Deploy both relays:
+   ```bash
+   ./scripts/deploy-node.sh <US_WEST_IP> state/atlify-iroh-us-west-2.pem relay-us-west.atlify.com admin@atlify.com
+   ./scripts/deploy-node.sh <EU_CENTRAL_IP> state/atlify-iroh-eu-central-1.pem relay-eu-central.atlify.com admin@atlify.com
+   ```
+
+## Connecting Iroh clients
+
+```rust
+use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, endpoint::presets};
+
+let relays = RelayMap::from_iter([
+    "https://relay-us-west.atlify.com".parse::<RelayUrl>()?,
+    "https://relay-eu-central.atlify.com".parse::<RelayUrl>()?,
+]);
+
+let endpoint = Endpoint::builder(presets::N0)
+    .relay_mode(RelayMode::Custom(relays))
+    .bind()
+    .await?;
+```
+
+## Smoke Test
+
+Verify end-to-end relayed QUIC echo across both regions:
+
+```bash
+cargo run --manifest-path smoke-test/Cargo.toml
+```

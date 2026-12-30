@@ -1,0 +1,7 @@
+.env
+*.pem
+*.key
+state/
+config.rendered.*.toml
+smoke-test/target/
+

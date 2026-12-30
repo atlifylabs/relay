@@ -1,0 +1,21 @@
+# iroh-relay configuration template
+# Rendered during deployment with RELAY_HOSTNAME and ACME_EMAIL.
+
+http_bind_addr = "[::]:80"
+enable_quic_addr_discovery = true
+
+enable_metrics = true
+metrics_bind_addr = "127.0.0.1:9090"
+
+# Public relay for Mudita Kompakt community apps.
+# Protected against surprise AWS overages by scripts/bandwidth-guard.sh.
+access = "everyone"
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+cert_dir = "/var/lib/iroh-relay"
+cert_mode = "LetsEncrypt"
+hostname = "__RELAY_HOSTNAME__"
+contact = "__ACME_EMAIL__"
+prod_tls = true

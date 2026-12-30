@@ -1,0 +1,18 @@
+services:
+  iroh-relay:
+    image: n0computer/iroh-relay:latest
+    container_name: iroh-relay
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /etc/iroh-relay/config.toml:/etc/iroh-relay/config.toml:ro
+      - iroh-relay-certs:/var/lib/iroh-relay
+    command: ["-c", "/etc/iroh-relay/config.toml"]
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  iroh-relay-certs:
