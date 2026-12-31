@@ -23,7 +23,6 @@ import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -332,57 +331,57 @@ export function RelayDashboard({ initialData }: { initialData: FleetSnapshot }) 
 
         {/* 4 Clean shadcn KPI Cards */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card className="shadow-none">
-            <CardHeader className="pb-2">
+          <Card className="gap-3 shadow-none">
+            <CardHeader>
               <CardDescription>Active Endpoints</CardDescription>
               <CardTitle className="text-3xl font-semibold tabular-nums tracking-tight">
                 {data.totals.active_clients}
               </CardTitle>
             </CardHeader>
-            <CardFooter className="pt-0 text-xs text-muted-foreground">
+            <CardContent className="mt-auto text-xs text-muted-foreground">
               {data.totals.unique_client_keys} unique keys · {data.totals.nodes_online}/
               {data.totals.nodes_total} regions online
-            </CardFooter>
+            </CardContent>
           </Card>
 
-          <Card className="shadow-none">
-            <CardHeader className="pb-2">
+          <Card className="gap-3 shadow-none">
+            <CardHeader>
               <CardDescription>Monthly Egress</CardDescription>
               <CardTitle className="text-3xl font-semibold tabular-nums tracking-tight">
                 {formatBytes(data.totals.tx_bytes)}
               </CardTitle>
             </CardHeader>
-            <CardFooter className="flex-col items-start gap-1.5 pt-0 text-xs text-muted-foreground">
+            <CardContent className="mt-auto flex flex-col gap-1.5 text-xs text-muted-foreground">
               <Progress value={Math.min(totalSoftPct, 100)} className="h-1 w-full" />
               <span className="tabular-nums">
                 {totalSoftPct.toFixed(2)}% of {formatBytes(data.totals.soft_limit_bytes)} cutoff
               </span>
-            </CardFooter>
+            </CardContent>
           </Card>
 
-          <Card className="shadow-none">
-            <CardHeader className="pb-2">
+          <Card className="gap-3 shadow-none">
+            <CardHeader>
               <CardDescription>Current Throughput</CardDescription>
               <CardTitle className="text-3xl font-semibold tabular-nums tracking-tight">
                 {formatBps(data.totals.current_tx_bps)}
               </CardTitle>
             </CardHeader>
-            <CardFooter className="pt-0 text-xs text-muted-foreground tabular-nums">
+            <CardContent className="mt-auto text-xs text-muted-foreground tabular-nums">
               In {formatBps(data.totals.current_rx_bps)} · Relayed{" "}
               {formatBytes(data.totals.relayed_bytes_total)}
-            </CardFooter>
+            </CardContent>
           </Card>
 
-          <Card className="shadow-none">
-            <CardHeader className="pb-2">
+          <Card className="gap-3 shadow-none">
+            <CardHeader>
               <CardDescription>NAT Traversal (QAD)</CardDescription>
               <CardTitle className="text-3xl font-semibold tabular-nums tracking-tight">
                 {qadTotal}
               </CardTitle>
             </CardHeader>
-            <CardFooter className="pt-0 text-xs text-muted-foreground tabular-nums">
+            <CardContent className="mt-auto text-xs text-muted-foreground tabular-nums">
               {qadOkPct}% success · {formatBytes(data.totals.ratelimited_bytes_total)} throttled
-            </CardFooter>
+            </CardContent>
           </Card>
         </section>
 
