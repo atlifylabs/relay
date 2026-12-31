@@ -30,16 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            metrics-agent/target
-            smoke-test/target
-          key: ${{ runner.os }}-ci-rust-${{ hashFiles('metrics-agent/Cargo.lock', 'smoke-test/Cargo.lock') }}
-      - run: cargo check --manifest-path metrics-agent/Cargo.toml
-      - run: cargo check --manifest-path smoke-test/Cargo.toml
+      - uses: jdx/mr-boxington-action@v1
+      - run: mbx check --manifest-path metrics-agent/Cargo.toml
+      - run: mbx check --manifest-path smoke-test/Cargo.toml
 
   hygiene:
     name: Secret & Privacy Hygiene

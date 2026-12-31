@@ -7,8 +7,8 @@
 [![Atlify Relays](https://status.atlify.com/api/badge.svg)](https://status.atlify.com)
 [![US West](https://status.atlify.com/api/badge.svg?region=us-west-2)](https://status.atlify.com)
 [![EU Central](https://status.atlify.com/api/badge.svg?region=eu-central-1)](https://status.atlify.com)
-[![CI](https://github.com/kongeskog/atlify-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/kongeskog/atlify-relay/actions/workflows/ci.yml)
-[![Relay Healthcheck](https://github.com/kongeskog/atlify-relay/actions/workflows/healthcheck.yml/badge.svg)](https://github.com/kongeskog/atlify-relay/actions/workflows/healthcheck.yml)
+[![CI](https://github.com/atlifylabs/relay/actions/workflows/ci.yml/badge.svg)](https://github.com/atlifylabs/relay/actions/workflows/ci.yml)
+[![Relay Healthcheck](https://github.com/atlifylabs/relay/actions/workflows/healthcheck.yml/badge.svg)](https://github.com/atlifylabs/relay/actions/workflows/healthcheck.yml)
 
 [Live Status Dashboard](https://status.atlify.com) · [Architecture](#architecture) · [Client Integration](#connecting-an-iroh-17-client) · [Self-Hosting Guide](#self-hosting-quickstart) · [Operations](#operations-cheatsheet)
 
