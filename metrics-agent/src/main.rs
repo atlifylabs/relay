@@ -645,7 +645,13 @@ fn main() {
     push_snapshot(&push_agent, &ingest_url, &auth_header, &snap, &mut last_push_ms);
 
     loop {
-        thread::sleep(SAMPLE_INTERVAL);
+        // Sleep until the next 15-second wall-clock boundary so push latency
+        // never causes sample timestamps to drift across chart buckets.
+        let interval_ms = SAMPLE_INTERVAL.as_millis() as u64;
+        let now_ms = now_unix_ms();
+        let next_tick_ms = ((now_ms / interval_ms) + 1) * interval_ms;
+        let sleep_ms = next_tick_ms.saturating_sub(now_ms).max(1_000);
+        thread::sleep(Duration::from_millis(sleep_ms));
 
         let now_t = Instant::now();
         let dt = now_t.duration_since(prev_t).as_secs_f64().max(1.0);

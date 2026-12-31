@@ -41,6 +41,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import {
   type FleetSnapshot,
   type NodeSnapshot,
+  type SeriesPoint,
   formatBps,
   formatBytes,
   formatUptime,
@@ -109,62 +110,85 @@ function StatusIndicator({
   );
 }
 
+function findNearestPoint(series: SeriesPoint[], targetTs: number, maxGapMs: number): SeriesPoint | null {
+  if (series.length === 0) return null;
+  let lo = 0;
+  let hi = series.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (series[mid].ts < targetTs) lo = mid + 1;
+    else hi = mid;
+  }
+  let best = series[lo];
+  let bestDiff = Math.abs(best.ts - targetTs);
+  if (lo > 0) {
+    const prev = series[lo - 1];
+    const prevDiff = Math.abs(prev.ts - targetTs);
+    if (prevDiff < bestDiff) {
+      best = prev;
+      bestDiff = prevDiff;
+    }
+  }
+  return bestDiff <= maxGapMs ? best : null;
+}
+
 function buildMergedSeries(nodes: NodeSnapshot[], regionFilter: string) {
   const filtered =
     regionFilter === "all"
       ? nodes
       : nodes.filter((n) => n.region === regionFilter);
 
-  const buckets = new Map<
-    number,
-    {
-      ts: number;
-      active_clients: number;
-      tx_bps: number;
-      rx_bps: number;
-      relayed_bps: number;
-      cpu_sum: number;
-      mem_sum: number;
-      count: number;
-    }
-  >();
+  const STEP_MS = 15_000;
+  const MAX_GAP_MS = 25_000;
 
-  for (const node of filtered) {
-    for (const pt of node.series) {
-      const bucket = Math.round(pt.ts / 15000) * 15000;
-      const cur = buckets.get(bucket) ?? {
-        ts: bucket,
-        active_clients: 0,
-        tx_bps: 0,
-        rx_bps: 0,
-        relayed_bps: 0,
-        cpu_sum: 0,
-        mem_sum: 0,
-        count: 0,
-      };
-      cur.active_clients += pt.active_clients;
-      cur.tx_bps += pt.tx_bps;
-      cur.rx_bps += pt.rx_bps;
-      cur.relayed_bps += pt.relayed_bps;
-      cur.cpu_sum += pt.cpu_pct;
-      cur.mem_sum += pt.mem_pct;
-      cur.count += 1;
-      buckets.set(bucket, cur);
+  // Sort each node's series and collect the unified 15s bucket timeline.
+  const perNode = filtered.map((node) =>
+    [...node.series].sort((a, b) => a.ts - b.ts),
+  );
+
+  const bucketSet = new Set<number>();
+  for (const series of perNode) {
+    for (const pt of series) {
+      bucketSet.add(Math.round(pt.ts / STEP_MS) * STEP_MS);
     }
   }
 
-  return Array.from(buckets.values())
-    .sort((a, b) => a.ts - b.ts)
-    .map((b) => ({
-      time: formatAxisTime(b.ts),
-      ts: b.ts,
-      active_clients: b.active_clients,
-      tx_kbps: Number((b.tx_bps / 1000).toFixed(2)),
-      rx_kbps: Number((b.rx_bps / 1000).toFixed(2)),
-      relayed_kbps: Number((b.relayed_bps / 1000).toFixed(2)),
-      cpu_pct: Number((b.cpu_sum / Math.max(b.count, 1)).toFixed(1)),
-      mem_pct: Number((b.mem_sum / Math.max(b.count, 1)).toFixed(1)),
-    }));
+  const timestamps = Array.from(bucketSet).sort((a, b) => a - b);
+
+  return timestamps.map((ts) => {
+    let active_clients = 0;
+    let tx_bps = 0;
+    let rx_bps = 0;
+    let relayed_bps = 0;
+    let cpu_sum = 0;
+    let mem_sum = 0;
+    let count = 0;
+
+    // For each node, take its single nearest sample within ±25s so slight
+    // sampling drift across regions never drops a node to 0 or double-counts it.
+    for (const series of perNode) {
+      const pt = findNearestPoint(series, ts, MAX_GAP_MS);
+      if (!pt) continue;
+      active_clients += pt.active_clients;
+      tx_bps += pt.tx_bps;
+      rx_bps += pt.rx_bps;
+      relayed_bps += pt.relayed_bps;
+      cpu_sum += pt.cpu_pct;
+      mem_sum += pt.mem_pct;
+      count += 1;
+    }
+
+    return {
+      time: formatAxisTime(ts),
+      ts,
+      active_clients,
+      tx_kbps: Number((tx_bps / 1000).toFixed(2)),
+      rx_kbps: Number((rx_bps / 1000).toFixed(2)),
+      relayed_kbps: Number((relayed_bps / 1000).toFixed(2)),
+      cpu_pct: Number((cpu_sum / Math.max(count, 1)).toFixed(1)),
+      mem_pct: Number((mem_sum / Math.max(count, 1)).toFixed(1)),
+    };
+  });
 }
 
 function buildDailyHistory(nodes: NodeSnapshot[]) {
