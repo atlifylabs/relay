@@ -20,7 +20,7 @@ jobs:
           if [[ -n "${ATLIFY_METRICS_TOKEN:-}" ]]; then
             code="$(curl -s -o /tmp/alert-check.json -w '%{http_code}' \
               -H "Authorization: Bearer ${ATLIFY_METRICS_TOKEN}" \
-              https://status.atlify.com/api/alerts/check)"
+              https://atlify.com/api/alerts/check)"
             cat /tmp/alert-check.json
             echo ""
             if [[ "$code" != "200" ]]; then
@@ -31,7 +31,7 @@ jobs:
           fi
 
           # Fallback: inspect public /api/metrics directly (works with zero secrets; GitHub emails on failure)
-          curl -fsSL https://status.atlify.com/api/metrics > /tmp/metrics.json
+          curl -fsSL https://atlify.com/api/metrics > /tmp/metrics.json
           python3 - <<'PY'
           import json, os, sys, urllib.request
 
@@ -56,7 +56,7 @@ jobs:
               print(f"OK: {t.get('nodes_online')}/{t.get('nodes_total')} operational")
               sys.exit(0)
 
-          msg = "Atlify Relay Alert:\n" + "\n".join(f"- {a}" for a in alerts) + "\nhttps://status.atlify.com"
+          msg = "Atlify Relay Alert:\n" + "\n".join(f"- {a}" for a in alerts) + "\nhttps://atlify.com/status"
           print(msg, file=sys.stderr)
 
           webhook = os.environ.get("ALERT_WEBHOOK_URL", "").strip()

@@ -4,7 +4,7 @@
 //! collects aggregate operational metrics from `/proc`, `/sys`, local Prometheus
 //! (`127.0.0.1:9090`), and `/var/lib/iroh-bandwidth-guard`, maintains a 60-minute
 //! (240-point) ring buffer, and pushes a Bearer-authenticated HTTPS POST to
-//! `https://status.atlify.com/api/ingest`.
+//! `https://atlify.com/api/ingest`.
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
@@ -19,7 +19,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::Serialize;
 use x509_parser::prelude::FromDer;
 
-const DEFAULT_INGEST_URL: &str = "https://status.atlify.com/api/ingest";
+const DEFAULT_INGEST_URL: &str = "https://atlify.com/api/ingest";
 const PROM_URL: &str = "http://127.0.0.1:9090/metrics";
 const STATE_FILE: &str = "/var/lib/iroh-bandwidth-guard/tx_state";
 const HISTORY_FILE: &str = "/var/lib/iroh-bandwidth-guard/history.csv";

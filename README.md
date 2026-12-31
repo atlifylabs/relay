@@ -2,9 +2,11 @@
 
 Self-hosted, authenticated dual-region [Iroh 1.7](https://www.iroh.computer/) QUIC relay cluster and zero-inbound telemetry stack.
 
-- **Live status dashboard:** [status.atlify.com](https://status.atlify.com)
+- **Live status page:** [atlify.com/status](https://atlify.com/status)
 - **Website:** [atlify.com](https://atlify.com)
 - **License:** Apache-2.0
+
+The live status dashboard and `/api/{ingest,metrics,badge.svg,alerts/check}` endpoints live in [`atlifylabs/web`](https://github.com/atlifylabs/web) (SolidJS + Vite) so `atlify.com` stays a single application.
 
 ## Why This Exists
 
@@ -14,7 +16,7 @@ This repository packages everything needed to run a private, multi-region Iroh r
 
 - **Dual-region coverage:** `us-west-2` (Oregon) and `eu-central-1` (Frankfurt) on dual-stack IPv4/IPv6 AWS Lightsail, expandable to additional regions.
 - **Zero-overage guardrails:** 4-layer rate limiting plus a hard 900 GB/month auto-cutoff watchdog per node.
-- **Zero-inbound telemetry:** A ~2 MB Rust agent pushes aggregate metrics over outbound HTTPS to `status.atlify.com` (Vercel + Always-Free DynamoDB) with no extra inbound ports and zero PII collected.
+- **Zero-inbound telemetry:** A ~2 MB Rust agent pushes aggregate metrics over outbound HTTPS to `atlify.com/api/ingest` (Vercel + Always-Free DynamoDB) with no extra inbound ports and zero PII collected.
 
 ---
 
@@ -34,9 +36,9 @@ flowchart LR
   end
 
   subgraph Telemetry["Zero-Inbound Status Stack (0 USD/mo)"]
-    ING["status.atlify.com/api/ingest<br/>Vercel · Timing-safe Bearer Auth"]
+    ING["atlify.com/api/ingest<br/>Vercel · Timing-safe Bearer Auth"]
     DDB[("AWS DynamoDB<br/>Always-Free 10 RCU / 15 WCU")]
-    UI["status.atlify.com<br/>Next.js + shadcn/ui + Recharts"]
+    UI["atlify.com/status<br/>SolidJS + Vite (atlifylabs/web)"]
   end
 
   A <-->|"QUIC + Bearer Auth"| US
@@ -55,7 +57,7 @@ flowchart LR
 | `relay-us-west.atlify.com` (`us-west-2`) | Lightsail `nano_3_0` (512 MB RAM, 2 vCPU, 1 TB/mo, static IPv4 + IPv6) | **$5.00** |
 | `relay-eu-central.atlify.com` (`eu-central-1`) | Lightsail `nano_3_0` (512 MB RAM, 2 vCPU, 1 TB/mo, static IPv4 + IPv6) | **$5.00** |
 | Telemetry store (`atlify-relay-metrics`) | AWS DynamoDB Standard Provisioned (`10 RCU / 15 WCU`, Always-Free pool: 25/25) | **$0.00** |
-| Status dashboard (`status.atlify.com`) | Vercel Hobby (Next.js App Router, `/api/ingest`, `/api/badge.svg`, `/opengraph-image`) | **$0.00** |
+| Status page (`atlify.com/status`) | Vercel Hobby in `atlifylabs/web` (SolidJS + Vite, `/api/ingest`, `/api/metrics`, `/api/badge.svg`) | **$0.00** |
 | Monitoring & CI | GitHub Actions (15-min monitor, 6-hour QUIC echo smoke test, push/PR CI) | **$0.00** |
 | **Total** | **2 TB/mo included transfer across US + EU** | **$10.00/mo** |
 
@@ -76,18 +78,18 @@ flowchart LR
 
 ---
 
-## Status Dashboard Features
+## Status Page Features
 
-Live at **[status.atlify.com](https://status.atlify.com)**:
+Live at **[atlify.com/status](https://atlify.com/status)** (served from [`atlifylabs/web`](https://github.com/atlifylabs/web)):
 
-- **Live Animated Topology & Dotted World Map** — real-time SVG visualization scaling with active endpoints and throughput, clickable region filtering, true-coordinate World Map view, and an interactive **How Iroh Upgrades** (`Relay Handshake → QAD Hole-Punch → Direct QUIC`) explainer.
-- **Client-Side Browser Latency Probe** — measures RTT directly from the visitor's browser to each relay's CORS-enabled `/ping` endpoint (never logged) to show which region Iroh will pick.
-- **Realtime Telemetry (`1h | 24h`)** — `Throughput`, `Clients`, `Health` (packets/s, dropped/s, connects/min), and `Resources` (CPU/RAM), with restart-safe 60-minute merging and 24-hour 5-minute rollups in DynamoDB.
-- **30-Day Uptime Strips & Burn-Rate Projection** — daily operational check bars per region, daily egress deltas, and projected 30-day quota pace against the 900 GB cutoff.
+- **Global Dotted World Map & Iroh Upgrade Explainer**: clickable region filtering and a 3-step `Relay Handshake -> QAD Hole-Punch -> Direct QUIC` walkthrough.
+- **Client-Side Browser Latency Probe**: measures RTT directly from the visitor's browser to each relay's CORS-enabled `/ping` endpoint (never logged).
+- **Realtime Telemetry (`1h | 24h`)**: `Throughput`, `Clients`, `Health` (packets/s, dropped/s, connects/min), and `Resources` (CPU/RAM), with restart-safe 60-minute merging and 24-hour 5-minute rollups in DynamoDB.
+- **30-Day Uptime Strips & Burn-Rate Projection**: daily availability bars per region and 30-day projected egress pace against the 900 GB cutoff.
 - **Embeddable Live SVG Badges:**
   ```markdown
-  [![Atlify Relays](https://status.atlify.com/api/badge.svg)](https://status.atlify.com)
-  [![US West](https://status.atlify.com/api/badge.svg?region=us-west-2)](https://status.atlify.com)
+  [![Atlify Relays](https://atlify.com/api/badge.svg)](https://atlify.com/status)
+  [![US West](https://atlify.com/api/badge.svg?region=us-west-2)](https://atlify.com/status)
   ```
 
 ---
@@ -136,7 +138,6 @@ let endpoint = Endpoint::builder(presets::N0)
 
 | Path | Description |
 |---|---|
-| [`dashboard/`](./dashboard) | Next.js 16 + shadcn/ui + Recharts status dashboard, `/api/ingest`, `/api/metrics`, `/api/badge.svg`, `/api/alerts/check`, and `/opengraph-image` |
 | [`metrics-agent/`](./metrics-agent) | Native Rust zero-inbound telemetry pusher (`ureq` + `rustls` + `x509-parser`, ~2 MB cgroup RAM, zero subprocesses) |
 | [`smoke-test/`](./smoke-test) | End-to-end Rust Iroh 1.7 relayed QUIC echo test + unauthenticated rejection verifier (`--verify-auth`) |
 | [`scripts/provision-lightsail.sh`](./scripts/provision-lightsail.sh) | Idempotent AWS Lightsail provisioning (keypair, dual-stack instance, static IP, locked-down firewall) |
