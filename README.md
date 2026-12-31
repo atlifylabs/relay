@@ -1,36 +1,20 @@
-<div align="center">
+# Atlify Relay (`atlifylabs/relay`)
 
-# atlify-relay
+Self-hosted, authenticated dual-region [Iroh 1.7](https://www.iroh.computer/) QUIC relay cluster and zero-inbound telemetry stack.
 
-**Self-hosted, authenticated dual-region [Iroh 1.7](https://www.iroh.computer/) QUIC relay cluster + zero-inbound live telemetry dashboard.**
-
-[![Atlify Relays](https://status.atlify.com/api/badge.svg)](https://status.atlify.com)
-[![US West](https://status.atlify.com/api/badge.svg?region=us-west-2)](https://status.atlify.com)
-[![EU Central](https://status.atlify.com/api/badge.svg?region=eu-central-1)](https://status.atlify.com)
-[![CI](https://github.com/atlifylabs/relay/actions/workflows/ci.yml/badge.svg)](https://github.com/atlifylabs/relay/actions/workflows/ci.yml)
-[![Relay Healthcheck](https://github.com/atlifylabs/relay/actions/workflows/healthcheck.yml/badge.svg)](https://github.com/atlifylabs/relay/actions/workflows/healthcheck.yml)
-
-[Live Status Dashboard](https://status.atlify.com) · [Architecture](#architecture) · [Client Integration](#connecting-an-iroh-17-client) · [Self-Hosting Guide](#self-hosting-quickstart) · [Operations](#operations-cheatsheet)
-
-<br />
-
-<a href="https://status.atlify.com">
-  <img src="https://status.atlify.com/opengraph-image" alt="Atlify Relay Status Dashboard" width="760" />
-</a>
-
-</div>
-
----
+- **Live status dashboard:** [status.atlify.com](https://status.atlify.com)
+- **Website:** [atlify.com](https://atlify.com)
+- **License:** Apache-2.0
 
 ## Why This Exists
 
-Peer-to-peer apps built on [Iroh](https://www.iroh.computer/) — including [Skriv](https://github.com/kongeskog/skriv) and [Chess++](https://github.com/kongeskog/chess-plus-plus) for the Mudita Kompakt — use relays only for **initial peer discovery, QUIC Address Discovery (NAT hole-punching), and end-to-end encrypted fallback** before upgrading straight to direct P2P QUIC.
+Peer-to-peer apps built on [Iroh](https://www.iroh.computer/), including [Skriv](https://github.com/atlifylabs/skriv), [Tavle](https://github.com/atlifylabs/tavle), [Lytt](https://github.com/atlifylabs/lytt), and [Heim](https://github.com/atlifylabs/heim), use relays only for initial peer discovery, QUIC Address Discovery (NAT hole-punching), and end-to-end encrypted fallback before upgrading straight to direct P2P QUIC.
 
-This repository packages everything needed to run a **production-hardened, private, multi-region Iroh relay fleet** for a flat **10 USD/mo total**:
+This repository packages everything needed to run a private, multi-region Iroh relay fleet for a flat 10 USD/mo total:
 
-- **Dual-region coverage:** `us-west-2` (Oregon) and `eu-central-1` (Frankfurt) on dual-stack IPv4/IPv6 AWS Lightsail, easily expandable to `us-east-1` or `ap-northeast-1`.
-- **Zero-overage guarantee:** 4-layer rate limiting + a hard 900 GB/month auto-cutoff watchdog per node so AWS never bills overage fees.
-- **Zero-inbound telemetry:** A tiny ~2 MB Rust agent pushes aggregate metrics over outbound HTTPS to `status.atlify.com` (Vercel + Always-Free DynamoDB) — **no extra inbound ports** on relay nodes and **zero PII** collected.
+- **Dual-region coverage:** `us-west-2` (Oregon) and `eu-central-1` (Frankfurt) on dual-stack IPv4/IPv6 AWS Lightsail, expandable to additional regions.
+- **Zero-overage guardrails:** 4-layer rate limiting plus a hard 900 GB/month auto-cutoff watchdog per node.
+- **Zero-inbound telemetry:** A ~2 MB Rust agent pushes aggregate metrics over outbound HTTPS to `status.atlify.com` (Vercel + Always-Free DynamoDB) with no extra inbound ports and zero PII collected.
 
 ---
 
