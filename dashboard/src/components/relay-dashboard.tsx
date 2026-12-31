@@ -37,6 +37,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { RelayTopology } from "@/components/relay-topology";
 import {
   type FleetSnapshot,
   type NodeSnapshot,
@@ -384,6 +385,13 @@ export function RelayDashboard({ initialData }: { initialData: FleetSnapshot }) 
             </CardContent>
           </Card>
         </section>
+
+        {/* Live Animated Iroh Relay Topology */}
+        <RelayTopology
+          data={data}
+          regionFilter={regionFilter}
+          onSelectRegion={setRegionFilter}
+        />
 
         {/* Full-Width Interactive Area Chart (shadcn dashboard-01 style) */}
         <Card className="shadow-none">
