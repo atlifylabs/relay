@@ -1,198 +1,57 @@
-# Atlify Relay (`atlifylabs/relay`)
+# Atlify Relay
 
-Self-hosted, authenticated dual-region [Iroh 1.7](https://www.iroh.computer/) QUIC relay cluster and zero-inbound telemetry stack.
+> Self-hosted, authenticated dual-region Iroh 1.7 QUIC relay cluster and zero-inbound Rust telemetry pusher.
 
-- **Live status page:** [atlify.com/status](https://atlify.com/status)
-- **Website:** [atlify.com](https://atlify.com)
-- **License:** Apache-2.0
-
-The live status dashboard and `/api/{ingest,metrics,badge.svg,alerts/check}` endpoints live in [`atlifylabs/web`](https://github.com/atlifylabs/web) (SolidJS + Vite) so `atlify.com` stays a single application.
-
-## Why This Exists
-
-Peer-to-peer apps built on [Iroh](https://www.iroh.computer/), including [Skriv](https://github.com/atlifylabs/skriv), [Tavle](https://github.com/atlifylabs/tavle), [Lytt](https://github.com/atlifylabs/lytt), and [Heim](https://github.com/atlifylabs/heim), use relays only for initial peer discovery, QUIC Address Discovery (NAT hole-punching), and end-to-end encrypted fallback before upgrading straight to direct P2P QUIC.
-
-This repository packages everything needed to run a private, multi-region Iroh relay fleet for a flat 10 USD/mo total:
-
-- **Dual-region coverage:** `us-west-2` (Oregon) and `eu-central-1` (Frankfurt) on dual-stack IPv4/IPv6 AWS Lightsail, expandable to additional regions.
-- **Zero-overage guardrails:** 4-layer rate limiting plus a hard 900 GB/month auto-cutoff watchdog per node.
-- **Zero-inbound telemetry:** A ~2 MB Rust agent pushes aggregate metrics over outbound HTTPS to `atlify.com/api/ingest` (Vercel + Always-Free DynamoDB) with no extra inbound ports and zero PII collected.
+[atlify.com/status](https://atlify.com/status) · [atlify.com](https://atlify.com) · [RFC-0001](https://github.com/atlifylabs/standards/blob/main/rfcs/RFC-0001-iroh-transport-and-relays.md) · `Apache-2.0`
 
 ---
+
+## Overview
+
+Peer-to-peer Atlify apps ([Skriv](https://github.com/atlifylabs/skriv), [Tavle](https://github.com/atlifylabs/tavle), [Lytt](https://github.com/atlifylabs/lytt), [Heim](https://github.com/atlifylabs/heim)) use relays strictly for initial peer discovery, QUIC Address Discovery (NAT hole-punching), and TLS 1.3 encrypted fallback before upgrading to direct P2P QUIC. Relays store zero messages and collect zero PII.
+
+The public status UI and `/api/{metrics,ingest,badge.svg,alerts/check}` endpoints live in [`atlifylabs/web`](https://github.com/atlifylabs/web) at [atlify.com/status](https://atlify.com/status).
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  subgraph Peers["End-to-End Encrypted Iroh 1.7 Peers (TLS 1.3)"]
-    A["Endpoint A"]
-    B["Endpoint B"]
-  end
+| Path | Stack | Responsibility |
+|---|---|---|
+| `metrics-agent/` | Rust (`ureq`, `rustls`, `x509-parser`) | Sandboxed ~2 MB outbound telemetry pusher to `atlify.com/api/ingest` (zero inbound ports) |
+| `smoke-test/` | Rust + Iroh 1.7 | End-to-end relayed QUIC echo test and unauthenticated rejection check (`--verify-auth`) |
+| `config.toml.tmpl` | Iroh Relay | Per-app bearer token auth (`[access] shared_token`) and native rate limits |
+| `scripts/provision-lightsail.sh` | Bash + AWS CLI | Idempotent dual-stack Lightsail provisioning (`us-west-2`, `eu-central-1`) |
+| `scripts/deploy-node.sh` | Bash + Docker | Deploys `iroh-relay`, BBR/UDP tuning, `tc` 50 Mbit/s cap, and 900 GB/mo cutoff watchdog |
+| `scripts/deploy-metrics-agent.sh` | Bash + systemd | Cross-builds path-remapped `atlify-metrics-agent` and installs hardened systemd service |
+| `scripts/status.sh` | Bash | SSH fleet inspection (TLS expiry, container RSS/CPU, Prometheus counters, egress quota) |
 
-  subgraph Relays["AWS Lightsail Relays (Only 80/443 TCP + 7842 UDP open)"]
-    US["relay-us-west.atlify.com<br/>Oregon · iroh-relay v1.7.0<br/>+ Rust metrics pusher (~2 MB)"]
-    EU["relay-eu-central.atlify.com<br/>Frankfurt · iroh-relay v1.7.0<br/>+ Rust metrics pusher (~2 MB)"]
-    US <-. "relays.atlify.com TXT" .-> EU
-  end
+## Quickstart
 
-  subgraph Telemetry["Zero-Inbound Status Stack (0 USD/mo)"]
-    ING["atlify.com/api/ingest<br/>Vercel · Timing-safe Bearer Auth"]
-    DDB[("AWS DynamoDB<br/>Always-Free 10 RCU / 15 WCU")]
-    UI["atlify.com/status<br/>SolidJS + Vite (atlifylabs/web)"]
-  end
+```bash
+# Check Rust crates locally
+mbx check --manifest-path metrics-agent/Cargo.toml
+mbx check --manifest-path smoke-test/Cargo.toml
 
-  A <-->|"QUIC + Bearer Auth"| US
-  B <-->|"QUIC + Bearer Auth"| EU
-  A <==>|"Direct P2P QUIC<br/>(after QAD hole-punch)"| B
-
-  US -->|"15s Outbound HTTPS Push"| ING
-  EU -->|"15s Outbound HTTPS Push"| ING
-  ING --> DDB --> UI
+# Run live end-to-end relayed QUIC smoke test
+ATLIFY_RELAY_TOKEN="<token>" cargo run --manifest-path smoke-test/Cargo.toml -- --verify-auth
 ```
 
-### Cost Breakdown
+## Self-Hosting & Operations
 
-| Component | Tier / Specs | Monthly Cost |
-|---|---|---:|
-| `relay-us-west.atlify.com` (`us-west-2`) | Lightsail `nano_3_0` (512 MB RAM, 2 vCPU, 1 TB/mo, static IPv4 + IPv6) | **$5.00** |
-| `relay-eu-central.atlify.com` (`eu-central-1`) | Lightsail `nano_3_0` (512 MB RAM, 2 vCPU, 1 TB/mo, static IPv4 + IPv6) | **$5.00** |
-| Telemetry store (`atlify-relay-metrics`) | AWS DynamoDB Standard Provisioned (`10 RCU / 15 WCU`, Always-Free pool: 25/25) | **$0.00** |
-| Status page (`atlify.com/status`) | Vercel Hobby in `atlifylabs/web` (SolidJS + Vite, `/api/ingest`, `/api/metrics`, `/api/badge.svg`) | **$0.00** |
-| Monitoring & CI | GitHub Actions (15-min monitor, 6-hour QUIC echo smoke test, push/PR CI) | **$0.00** |
-| **Total** | **2 TB/mo included transfer across US + EU** | **$10.00/mo** |
-
----
-
-## Security, Privacy & Abuse Guardrails
-
-### 4-Layer Relay Protection
-1. **Per-app bearer authentication** — `config.toml` renders `[access] shared_token = [...]` from a gitignored `state/tokens.env` so each app gets an independent revocable/rotatable token. Unauthenticated clients are rejected immediately.
-2. **Native Iroh rate limiting** — per-client cap (`2 MiB/s` sustained, `10 MiB` burst) and connection accept storm limiter (`20/s`, burst `100`).
-3. **Host traffic shaping** — Linux `tc` token-bucket ceiling at `50 Mbit/s` peak with TCP BBR and `7.5 MB` UDP socket buffers (`rmem_max`/`wmem_max`) for lossy mobile/cellular links.
-4. **Monthly egress auto-cutoff** — `systemd` timer (`bandwidth-guard.sh`) tracks `/sys/class/net/<iface>/statistics/tx_bytes` every 5 minutes, stops `iroh-relay` at **900 GB/month** (90% of Lightsail's 1 TB allowance), and automatically resumes on the 1st of the next UTC month.
-
-### Zero-Inbound, Zero-PII Telemetry
-- **Firewall lockdown:** Lightsail exposes only `22/tcp` (SSH), `80/tcp` (ACME HTTP-01), `443/tcp` (TLS relay), and `7842/udp` (QUIC Address Discovery). No inbound metrics port exists.
-- **Sandboxed Rust pusher:** `metrics-agent/` runs as non-root `ubuntu` under `MemoryMax=16M`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, and `PrivateDevices=yes`, pushing aligned 15-second snapshots to `POST /api/ingest`.
-- **Aggregate counters only:** The public `/api/metrics` feed never collects or exposes client IP addresses, EndpointIds, peer lists, device types, auth tokens, or payloads.
-
----
-
-## Status Page Features
-
-Live at **[atlify.com/status](https://atlify.com/status)** (served from [`atlifylabs/web`](https://github.com/atlifylabs/web)):
-
-- **Global Dotted World Map & Iroh Upgrade Explainer**: clickable region filtering and a 3-step `Relay Handshake -> QAD Hole-Punch -> Direct QUIC` walkthrough.
-- **Client-Side Browser Latency Probe**: measures RTT directly from the visitor's browser to each relay's CORS-enabled `/ping` endpoint (never logged).
-- **Realtime Telemetry (`1h | 24h`)**: `Throughput`, `Clients`, `Health` (packets/s, dropped/s, connects/min), and `Resources` (CPU/RAM), with restart-safe 60-minute merging and 24-hour 5-minute rollups in DynamoDB.
-- **30-Day Uptime Strips & Burn-Rate Projection**: daily availability bars per region and 30-day projected egress pace against the 900 GB cutoff.
-- **Embeddable Live SVG Badges:**
-  ```markdown
-  [![Atlify Relays](https://atlify.com/api/badge.svg)](https://atlify.com/status)
-  [![US West](https://atlify.com/api/badge.svg?region=us-west-2)](https://atlify.com/status)
-  ```
-
----
-
-## Connecting an Iroh 1.7 Client
-
-Apps pass their bearer token via `ATLIFY_RELAY_TOKEN` (runtime env var or compile-time `option_env!`) and fall back cleanly to `RelayMode::Default` when built from source without a token:
-
-```rust
-use iroh::{
-    Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl,
-    endpoint::presets,
-};
-
-fn build_relay_mode() -> RelayMode {
-    let token = std::env::var("ATLIFY_RELAY_TOKEN")
-        .ok()
-        .or_else(|| option_env!("ATLIFY_RELAY_TOKEN").map(str::to_string))
-        .filter(|t| !t.trim().is_empty());
-
-    let Some(token) = token else {
-        return RelayMode::Default;
-    };
-
-    let urls = [
-        "https://relay-us-west.atlify.com",
-        "https://relay-eu-central.atlify.com",
-    ];
-    let configs = urls.into_iter().filter_map(|u| {
-        let url: RelayUrl = u.parse().ok()?;
-        Some(RelayConfig::new(url, None).with_auth_token(token.clone()))
-    });
-
-    RelayMode::Custom(RelayMap::from_iter(configs))
-}
-
-let endpoint = Endpoint::builder(presets::N0)
-    .relay_mode(build_relay_mode())
-    .bind()
-    .await?;
-```
-
----
-
-## Repository Layout
-
-| Path | Description |
-|---|---|
-| [`metrics-agent/`](./metrics-agent) | Native Rust zero-inbound telemetry pusher (`ureq` + `rustls` + `x509-parser`, ~2 MB cgroup RAM, zero subprocesses) |
-| [`smoke-test/`](./smoke-test) | End-to-end Rust Iroh 1.7 relayed QUIC echo test + unauthenticated rejection verifier (`--verify-auth`) |
-| [`scripts/provision-lightsail.sh`](./scripts/provision-lightsail.sh) | Idempotent AWS Lightsail provisioning (keypair, dual-stack instance, static IP, locked-down firewall) |
-| [`scripts/deploy-node.sh`](./scripts/deploy-node.sh) | Renders `config.toml`, installs Docker + kernel tuning + bandwidth guard, disables unused Ubuntu cloud daemons (~110 MB RAM saved), starts `iroh-relay` |
-| [`scripts/deploy-metrics-agent.sh`](./scripts/deploy-metrics-agent.sh) | Builds path-remapped Rust `atlify-metrics-agent`, privacy-scans binary, installs hardened systemd unit |
-| [`scripts/bandwidth-guard.sh`](./scripts/bandwidth-guard.sh) | Host `tc` 50 Mbit/s cap + 900 GB/month UTC auto-cutoff watchdog + daily CSV history |
-| [`scripts/status.sh`](./scripts/status.sh) | SSH fleet overview CLI (TLS expiry, container RSS/CPU, FDs, Prometheus counters, quota) |
-| [`scripts/setup-aws-alerts.sh`](./scripts/setup-aws-alerts.sh) | Configures AWS monthly cost budget + Lightsail status/CPU/egress email alarms |
-| [`.github/workflows/`](./.github/workflows) | `ci.yml` (dashboard + Rust + hygiene), `status-monitor.yml` (15-min outage/TLS/quota check), `healthcheck.yml` (6h live QUIC echo) |
-
----
-
-## Self-Hosting Quickstart
-
-1. **Provision Lightsail nodes** (defaults to `us-west-2` and `eu-central-1`):
+1. Provision nodes with `./scripts/provision-lightsail.sh` and point DNS `A`/`AAAA` records (`DNS-only`) for `relay-us-west.atlify.com` and `relay-eu-central.atlify.com`.
+2. Create gitignored `state/tokens.env` and `state/metrics.env` (`chmod 600`).
+3. Deploy relays and the Rust metrics pusher:
    ```bash
-   ./scripts/provision-lightsail.sh
+   ./scripts/deploy-node.sh <IP> state/<key>.pem relay-us-west.atlify.com admin@atlify.com
+   ./scripts/deploy-metrics-agent.sh <IP> state/<key>.pem us-west-2 relay-us-west.atlify.com
    ```
-2. **Configure DNS** (`DNS-only`, no HTTP reverse proxy in front of QUIC/TLS):
-   - `A` / `AAAA` for `relay-us-west.atlify.com` and `relay-eu-central.atlify.com`
-   - Optional `TXT` on `relays.atlify.com`:
-     `v=1;relays=https://relay-us-west.atlify.com,https://relay-eu-central.atlify.com`
-3. **Create local gitignored token files** (`chmod 600`):
-   ```bash
-   # state/tokens.env — one bearer token per app/service
-   ATLIFY_TOKEN_APP1="atlify_app_<32-hex>"
-   ATLIFY_TOKEN_HEALTHCHECK="atlify_hc_<32-hex>"
+4. Inspect fleet health over SSH with `./scripts/status.sh` or view live metrics at [atlify.com/status](https://atlify.com/status).
 
-   # state/metrics.env — separate bearer token for dashboard /api/ingest
-   ATLIFY_METRICS_TOKEN="atlify_metrics_<32-hex>"
-   ```
-4. **Deploy relays and the Rust telemetry pusher:**
-   ```bash
-   ./scripts/deploy-node.sh <US_WEST_IP> state/atlify-iroh-us-west-2.pem relay-us-west.atlify.com admin@example.com
-   ./scripts/deploy-node.sh <EU_CENTRAL_IP> state/atlify-iroh-eu-central-1.pem relay-eu-central.atlify.com admin@example.com
+## Guardrails
 
-   ./scripts/deploy-metrics-agent.sh <US_WEST_IP> state/atlify-iroh-us-west-2.pem us-west-2 relay-us-west.atlify.com
-   ./scripts/deploy-metrics-agent.sh <EU_CENTRAL_IP> state/atlify-iroh-eu-central-1.pem eu-central-1 relay-eu-central.atlify.com
-   ```
-5. **Run the end-to-end relayed QUIC smoke test:**
-   ```bash
-   ATLIFY_RELAY_TOKEN="<your-token>" cargo run --manifest-path smoke-test/Cargo.toml -- --verify-auth
-   ```
+- **Firewall:** Only `22/tcp`, `80/tcp` (ACME), `443/tcp` (TLS relay), and `7842/udp` (QAD) are exposed.
+- **Zero-overage cap:** `bandwidth-guard.sh` halts `iroh-relay` at 900 GB/month (90% of Lightsail's 1 TB allowance) and resumes automatically on the 1st of the next UTC month.
+- **Flat cost:** `$10/mo` total across Oregon and Frankfurt; telemetry runs on Always-Free DynamoDB and Vercel Hobby.
 
----
+## License
 
-## Operations Cheatsheet
-
-- **Add a new region later** (e.g. US East):
-  ```bash
-  ./scripts/provision-lightsail.sh us-east-1
-  ./scripts/deploy-node.sh <US_EAST_IP> state/atlify-iroh-us-east-1.pem relay-us-east.atlify.com admin@example.com
-  ./scripts/deploy-metrics-agent.sh <US_EAST_IP> state/atlify-iroh-us-east-1.pem us-east-1 relay-us-east.atlify.com
-  ```
-- **Rotate an app token with zero downtime:** add `ATLIFY_TOKEN_<APP>_V2` alongside the old token in `state/tokens.env`, re-run `deploy-node.sh` across nodes, ship the app update, then remove the old token once clients upgrade.
-- **Inspect live fleet over SSH:** `./scripts/status.sh`
-- **Enable instant push alerts (Discord / Slack / ntfy):** set `ALERT_WEBHOOK_URL` as a GitHub Actions secret (for `.github/workflows/status-monitor.yml`) and/or a Vercel environment variable (for `/api/alerts/check`).
-- **Teardown all Lightsail resources:** `./scripts/teardown-lightsail.sh`
+Apache-2.0. See [LICENSE](./LICENSE).
