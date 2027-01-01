@@ -8,6 +8,7 @@ on:
 jobs:
   healthcheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
@@ -24,6 +25,15 @@ jobs:
             fi
           done
 
+      - name: Check smoke test configuration
+        env:
+          ATLIFY_RELAY_TOKEN: ${{ secrets.ATLIFY_RELAY_TOKEN }}
+        run: |
+          if [[ -z "${ATLIFY_RELAY_TOKEN//[[:space:]]/}" ]]; then
+            echo "::error::Configure the ATLIFY_RELAY_TOKEN Actions secret for the authenticated smoke test."
+            exit 1
+          fi
+
       - name: Cache Cargo registry & smoke-test target
         uses: actions/cache@v4
         with:
@@ -36,4 +46,4 @@ jobs:
       - name: Run live Iroh relayed QUIC smoke test (auth + unauth rejection)
         env:
           ATLIFY_RELAY_TOKEN: ${{ secrets.ATLIFY_RELAY_TOKEN }}
-        run: cargo run --manifest-path smoke-test/Cargo.toml -- --verify-auth
+        run: cargo run --locked --manifest-path smoke-test/Cargo.toml -- --verify-auth

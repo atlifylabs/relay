@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, TransportAddr};
 use std::time::{Duration, Instant};
@@ -64,45 +64,39 @@ async fn bench_relay(
     let server_id = server.id();
     let accept_ep = server.clone();
     let accept_task = tokio::spawn(async move {
-        if let Some(inc) = accept_ep.accept().await {
-            if let Ok(conn) = inc.await {
-                if let Ok((mut send, mut recv)) = conn.accept_bi().await {
-                    if let Ok(data) = recv.read_to_end(64 * 1024).await {
-                        let _ = send.write_all(&data).await;
-                        let _ = send.finish();
-                    }
-                }
-                if let Ok((mut send, mut recv)) = conn.accept_bi().await {
-                    if let Ok(req) = recv.read_to_end(64).await {
-                        let n = std::str::from_utf8(&req)
-                            .ok()
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(0);
-                        let chunk = vec![0x5Au8; 64 * 1024];
-                        let mut rem = n;
-                        while rem > 0 {
-                            let to_send = rem.min(chunk.len());
-                            if send.write_all(&chunk[..to_send]).await.is_err() {
-                                break;
-                            }
-                            rem -= to_send;
-                        }
-                        let _ = send.finish();
-                    }
-                    let _ = conn.closed().await;
-                }
-            }
+        let inc = accept_ep.accept().await.context("server stopped")?;
+        let conn = inc.await?;
+        let (mut send, mut recv) = conn.accept_bi().await?;
+        let ping = recv.read_to_end(64 * 1024).await?;
+        send.write_all(&ping).await?;
+        send.finish()?;
+
+        let (mut send, mut recv) = conn.accept_bi().await?;
+        let req = recv.read_to_end(64).await?;
+        let mut remaining: usize = std::str::from_utf8(&req)?.parse()?;
+        anyhow::ensure!(remaining == payload_bytes, "unexpected transfer size");
+        let chunk = vec![0x5Au8; 64 * 1024];
+        while remaining > 0 {
+            let count = remaining.min(chunk.len());
+            send.write_all(&chunk[..count]).await?;
+            remaining -= count;
         }
+        send.finish()?;
+        conn.closed().await;
+        Ok::<_, anyhow::Error>(())
     });
 
     let relay_only_addr =
         EndpointAddr::from_parts(server_id, [TransportAddr::Relay(relay_url.clone())]);
 
     let t_conn = Instant::now();
-    let conn = tokio::time::timeout(Duration::from_secs(15), client.connect(relay_only_addr, ALPN))
-        .await
-        .context("connect timed out")?
-        .context("connect failed")?;
+    let conn = tokio::time::timeout(
+        Duration::from_secs(15),
+        client.connect(relay_only_addr, ALPN),
+    )
+    .await
+    .context("connect timed out")?
+    .context("connect failed")?;
     let handshake_ms = t_conn.elapsed().as_secs_f64() * 1000.0;
 
     let t_rtt = Instant::now();
@@ -111,7 +105,7 @@ async fn bench_relay(
     s1.write_all(&ping).await?;
     s1.finish()?;
     let pong = r1.read_to_end(64 * 1024).await?;
-    assert_eq!(pong, ping);
+    anyhow::ensure!(pong == ping, "echo mismatch");
     let rtt_ms = t_rtt.elapsed().as_secs_f64() * 1000.0;
 
     let t_bulk = Instant::now();
@@ -124,7 +118,7 @@ async fn bench_relay(
         received += n;
     }
     let bulk_secs = t_bulk.elapsed().as_secs_f64();
-    assert_eq!(received, payload_bytes, "bulk payload mismatch");
+    anyhow::ensure!(received == payload_bytes, "bulk payload mismatch");
     let mb_per_sec = (payload_bytes as f64 / (1024.0 * 1024.0)) / bulk_secs;
 
     println!(
@@ -133,19 +127,28 @@ async fn bench_relay(
     );
 
     conn.close(0u32.into(), b"done");
-    let _ = tokio::time::timeout(Duration::from_secs(3), accept_task).await;
+    let joined = tokio::time::timeout(Duration::from_secs(3), accept_task)
+        .await
+        .context("server shutdown timed out")?;
+    joined.context("server task failed")??;
     client.close().await;
     server.close().await;
     Ok(())
+}
+
+fn probe_token(raw: Option<String>, verify_auth: bool) -> Result<Option<String>> {
+    let token = raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if verify_auth && token.is_none() {
+        bail!("--verify-auth requires ATLIFY_RELAY_TOKEN for the authenticated checks");
+    }
+    Ok(token)
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let bench = std::env::args().any(|a| a == "--bench");
     let verify_auth = std::env::args().any(|a| a == "--verify-auth");
-    let token = std::env::var("ATLIFY_RELAY_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let token = probe_token(std::env::var("ATLIFY_RELAY_TOKEN").ok(), verify_auth)?;
     let payload_bytes = if bench { 4 * 1024 * 1024 } else { 16 * 1024 };
 
     let us_url: RelayUrl = "https://relay-us-west.atlify.com".parse()?;
@@ -160,18 +163,47 @@ async fn main() -> Result<()> {
         "atlify-us-west",
         relay_mode_for(us_url, token.as_deref()),
         payload_bytes,
-        bench,
+        bench || verify_auth,
     )
     .await?;
     bench_relay(
         "atlify-eu-central",
         relay_mode_for(eu_url, token.as_deref()),
         payload_bytes,
-        bench,
+        bench || verify_auth,
     )
     .await?;
     if bench {
         bench_relay("n0-public-default", RelayMode::Default, payload_bytes, true).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_requires_credentials_before_network_access() {
+        assert!(probe_token(None, true).is_err());
+        assert!(probe_token(Some(" \n\t".into()), true).is_err());
+        assert_eq!(probe_token(None, false).unwrap(), None);
+        assert_eq!(
+            probe_token(Some(" test \n".into()), true)
+                .unwrap()
+                .as_deref(),
+            Some("test")
+        );
+    }
+
+    #[test]
+    fn unauthenticated_probe_does_not_inherit_the_authenticated_config() {
+        let url: RelayUrl = "https://relay.example".parse().unwrap();
+        for token in [Some("demo"), None] {
+            let RelayMode::Custom(map) = relay_mode_for(url.clone(), token) else {
+                panic!("expected one custom relay")
+            };
+            assert_eq!(map.get(&url).unwrap().auth_token.is_some(), token.is_some());
+        }
+    }
 }

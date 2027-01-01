@@ -6,27 +6,29 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     name: Rust (metrics-agent + smoke-test)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
+      - name: Use the pinned rust-toolchain.toml
+        run: rustc --version
       - uses: jdx/mr-boxington-action@v1
-      - run: mbx check --manifest-path metrics-agent/Cargo.toml
-      - run: mbx check --manifest-path smoke-test/Cargo.toml
-
-  hygiene:
-    name: Secret & Privacy Hygiene
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Scan tracked files for secrets or private keys
+      - name: Check both crates without contacting production relays
         run: |
           set -euo pipefail
-          if git grep -nI -E 'atlify_(metrics|skriv|chess|hc|app)_[0-9a-f]{16,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY'; then
-            echo "::error::Potential secret or private key detected in tracked files!"
-            exit 1
-          fi
-          echo "Hygiene scan passed."
+          for crate in metrics-agent smoke-test; do
+            manifest="$crate/Cargo.toml"
+            cargo fmt --manifest-path "$manifest" --all -- --check
+            mbx clippy --manifest-path "$manifest" --locked --workspace --all-targets -- -D warnings
+            mbx test --manifest-path "$manifest" --locked --workspace
+          done
+
+  hygiene:
+    uses: atlifylabs/.github/.github/workflows/privacy-scan.yml@18ff0a3d3ca9ea2ca4af9bbf398c1f5e55e9b39b

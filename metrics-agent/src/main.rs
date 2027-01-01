@@ -4,7 +4,7 @@
 //! collects aggregate operational metrics from `/proc`, `/sys`, local Prometheus
 //! (`127.0.0.1:9090`), and `/var/lib/iroh-bandwidth-guard`, maintains a 60-minute
 //! (240-point) ring buffer, and pushes a Bearer-authenticated HTTPS POST to
-//! `https://atlify.com/api/ingest`.
+//! `https://www.atlify.com/api/ingest`.
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
@@ -19,7 +19,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::Serialize;
 use x509_parser::prelude::FromDer;
 
-const DEFAULT_INGEST_URL: &str = "https://atlify.com/api/ingest";
+const DEFAULT_INGEST_URL: &str = "https://www.atlify.com/api/ingest";
 const PROM_URL: &str = "http://127.0.0.1:9090/metrics";
 const STATE_FILE: &str = "/var/lib/iroh-bandwidth-guard/tx_state";
 const HISTORY_FILE: &str = "/var/lib/iroh-bandwidth-guard/history.csv";
@@ -279,13 +279,17 @@ fn read_load_1m() -> f64 {
 }
 
 fn read_prom_metrics(agent: &ureq::Agent) -> HashMap<String, f64> {
-    let mut map = HashMap::new();
     let Ok(mut resp) = agent.get(PROM_URL).call() else {
-        return map;
+        return HashMap::new();
     };
     let Ok(text) = resp.body_mut().read_to_string() else {
-        return map;
+        return HashMap::new();
     };
+    parse_prom_metrics(&text)
+}
+
+fn parse_prom_metrics(text: &str) -> HashMap<String, f64> {
+    let mut map = HashMap::new();
     for line in text.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -294,6 +298,7 @@ fn read_prom_metrics(agent: &ureq::Agent) -> HashMap<String, f64> {
         if let (Some(k), Some(v)) = (parts.next(), parts.next())
             && k.starts_with("relayserver_")
             && let Ok(num) = v.parse::<f64>()
+            && num.is_finite()
         {
             map.insert(k.to_string(), num);
         }
@@ -321,7 +326,11 @@ fn read_relay_proc_info() -> (bool, f64, u64) {
         if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
             for line in status.lines() {
                 if let Some(rest) = line.strip_prefix("VmRSS:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|v| v.parse::<f64>().ok())
+                    {
                         rss_mb = round2(kb / 1024.0);
                     }
                     break;
@@ -332,7 +341,11 @@ fn read_relay_proc_info() -> (bool, f64, u64) {
         if let Ok(limits) = fs::read_to_string(format!("/proc/{pid}/limits")) {
             for line in limits.lines() {
                 if line.starts_with("Max open files") {
-                    if let Some(v) = line.split_whitespace().nth(3).and_then(|s| s.parse::<u64>().ok()) {
+                    if let Some(v) = line
+                        .split_whitespace()
+                        .nth(3)
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
                         max_fds = v;
                     }
                     break;
@@ -383,7 +396,11 @@ fn read_daily_history() -> Vec<DailyHistoryRow> {
     rows
 }
 
-fn refresh_tls_info(hostname: &str, tls_config: &Arc<ClientConfig>, cache: &mut TlsCache) -> TlsInfo {
+fn refresh_tls_info(
+    hostname: &str,
+    tls_config: &Arc<ClientConfig>,
+    cache: &mut TlsCache,
+) -> TlsInfo {
     if cache.info.expires_at.is_some()
         && cache
             .checked_at
@@ -408,7 +425,8 @@ fn refresh_tls_info(hostname: &str, tls_config: &Arc<ClientConfig>, cache: &mut 
             }
             if let Some(certs) = tls.conn.peer_certificates()
                 && let Some(leaf) = certs.first()
-                && let Ok((_, cert)) = x509_parser::certificate::X509Certificate::from_der(leaf.as_ref())
+                && let Ok((_, cert)) =
+                    x509_parser::certificate::X509Certificate::from_der(leaf.as_ref())
             {
                 let not_after = cert.validity().not_after.timestamp();
                 let now = now_unix_secs() as i64;
@@ -574,9 +592,9 @@ fn main() {
     let mut root_store = RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let tls_config = Arc::new(
-        ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
+        ClientConfig::builder_with_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
         .with_safe_default_protocol_versions()
         .expect("valid TLS protocol versions")
         .with_root_certificates(root_store)
@@ -606,8 +624,14 @@ fn main() {
     let (mut prev_idle, mut prev_total) = read_cpu_times();
     let (mut prev_rx, mut prev_tx) = read_net_bytes(&iface);
     let prev_prom = read_prom_metrics(&prom_agent);
-    let mut prev_relayed = prev_prom.get("relayserver_bytes_sent_total").copied().unwrap_or(0.0)
-        + prev_prom.get("relayserver_bytes_recv_total").copied().unwrap_or(0.0);
+    let mut prev_relayed = prev_prom
+        .get("relayserver_bytes_sent_total")
+        .copied()
+        .unwrap_or(0.0)
+        + prev_prom
+            .get("relayserver_bytes_recv_total")
+            .copied()
+            .unwrap_or(0.0);
     let mut prev_pkts_sent = prev_prom
         .get("relayserver_send_packets_sent_total")
         .copied()
@@ -660,7 +684,13 @@ fn main() {
         tls_info,
         &series,
     );
-    push_snapshot(&push_agent, &ingest_url, &auth_header, &snap, &mut last_push_ms);
+    push_snapshot(
+        &push_agent,
+        &ingest_url,
+        &auth_header,
+        &snap,
+        &mut last_push_ms,
+    );
 
     loop {
         // Sleep until the next 15-second wall-clock boundary so push latency
@@ -688,8 +718,14 @@ fn main() {
         prev_tx = tx;
 
         let prom = read_prom_metrics(&prom_agent);
-        let relayed = prom.get("relayserver_bytes_sent_total").copied().unwrap_or(0.0)
-            + prom.get("relayserver_bytes_recv_total").copied().unwrap_or(0.0);
+        let relayed = prom
+            .get("relayserver_bytes_sent_total")
+            .copied()
+            .unwrap_or(0.0)
+            + prom
+                .get("relayserver_bytes_recv_total")
+                .copied()
+                .unwrap_or(0.0);
         let relayed_bps = round1((relayed - prev_relayed).max(0.0) / dt);
         prev_relayed = relayed;
 
@@ -756,6 +792,45 @@ fn main() {
             tls_info,
             &series,
         );
-        push_snapshot(&push_agent, &ingest_url, &auth_header, &snap, &mut last_push_ms);
+        push_snapshot(
+            &push_agent,
+            &ingest_url,
+            &auth_header,
+            &snap,
+            &mut last_push_ms,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_and_unrelated_metrics_are_not_a_heartbeat() {
+        let raw = "# relayserver_docs 0\nother 11\nrelayserver_missing\nrelayserver_bad NaN\nrelayserver_bad +Inf\n";
+        assert!(parse_prom_metrics(raw).is_empty());
+        let prom = parse_prom_metrics(
+            "relayserver_accepts_total 1.2e2\nrelayserver_disconnects_total 42 1300\n",
+        );
+        assert_eq!(prom_u64(&prom, "relayserver_accepts_total"), 120);
+        assert_eq!(prom_u64(&prom, "relayserver_disconnects_total"), 42);
+    }
+
+    #[test]
+    fn billing_month_resets_at_utc_midnight() {
+        let boundary = days_from_civil(2027, 1, 1) as u64 * 86_400;
+        assert_eq!(current_month_and_days_elapsed(boundary - 1).0, "2026-12");
+        assert_eq!(
+            current_month_and_days_elapsed(boundary),
+            ("2027-01".into(), 0.05)
+        );
+        assert_eq!(current_month_and_days_elapsed(boundary + 129_600).1, 1.5);
+    }
+
+    #[test]
+    fn timestamps_preserve_leap_days() {
+        assert_eq!(format_iso_utc(1_709_164_800), "2024-02-29T00:00:00+00:00");
+        assert_eq!(format_iso_utc(1_709_251_200), "2024-03-01T00:00:00+00:00");
     }
 }

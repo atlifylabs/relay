@@ -20,7 +20,7 @@ jobs:
           if [[ -n "${ATLIFY_METRICS_TOKEN:-}" ]]; then
             code="$(curl -s -o /tmp/alert-check.json -w '%{http_code}' \
               -H "Authorization: Bearer ${ATLIFY_METRICS_TOKEN}" \
-              https://atlify.com/api/alerts/check)"
+              https://www.atlify.com/api/alerts/check)"
             cat /tmp/alert-check.json
             echo ""
             if [[ "$code" != "200" ]]; then
@@ -31,7 +31,7 @@ jobs:
           fi
 
           # Fallback: inspect public /api/metrics directly (works with zero secrets; GitHub emails on failure)
-          curl -fsSL https://atlify.com/api/metrics > /tmp/metrics.json
+          curl -fsSL https://www.atlify.com/api/metrics > /tmp/metrics.json
           python3 - <<'PY'
           import json, os, sys, urllib.request
 
@@ -39,7 +39,9 @@ jobs:
               data = json.load(f)
 
           alerts = []
-          for node in data.get("nodes", []):
+          if not data.get("nodes"):
+              sys.exit("Relay metrics unavailable")
+          for node in data["nodes"]:
               reg = node.get("region", "unknown")
               st = node.get("status")
               if st != "operational":
