@@ -1,6 +1,6 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/atlifylabs/standards/main/assets/logos/atlify-dark.svg"><img src="https://raw.githubusercontent.com/atlifylabs/standards/main/assets/logos/atlify-light.svg" width="40" height="40" align="center" alt=""></picture> Atlify Relay
 
-> Self-hosted, authenticated dual-region Iroh 1.7 QUIC relay cluster and zero-inbound Rust telemetry pusher.
+> These self-hosted relays carry encrypted traffic when devices on the Atlify network can’t connect directly.
 
 [atlify.com/status](https://atlify.com/status) · [atlify.com](https://atlify.com) · [RFC-0001](https://github.com/atlifylabs/standards/blob/main/rfcs/RFC-0001-iroh-transport-and-relays.md) · `Apache-2.0`
 

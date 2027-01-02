@@ -3,7 +3,7 @@ name = "atlify-metrics-agent"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Zero-inbound, non-root outbound telemetry pusher for Atlify Iroh relays"
+description = "Sends health metrics from Atlify relays without opening an inbound port"
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
